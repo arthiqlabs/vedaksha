@@ -431,6 +431,43 @@ def test_an_unauthenticated_chunked_post_is_401_before_its_body_is_read() -> Non
         assert engine.calls == []
 
 
+@pytest.mark.parametrize("auth", [False, True])
+def test_a_refusal_before_the_body_is_read_closes_the_connection(auth: bool) -> None:
+    """A body left unread must not be parsed as the next request (smuggling).
+
+    The body is itself a complete request. Kept alive, the server answered
+    the refusal and then that smuggled request on the same socket.
+    """
+    smuggled = b"GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n"
+    with running() as (port, engine):
+        if auth:
+            # Authenticated but on an unknown path: 404 before the body.
+            head = (
+                "POST /nope HTTP/1.1\r\nHost: localhost\r\n"
+                "Authorization: Bearer sekret\r\n"
+                f"Content-Length: {len(smuggled)}\r\n\r\n"
+            )
+            with socket.create_connection(("127.0.0.1", port), timeout=3) as sock:
+                sock.sendall(head.encode() + smuggled)
+                response = http.client.HTTPResponse(sock, method="POST")
+                response.begin()
+                response.read()
+                status, connection = response.status, response.getheader("Connection")
+                sock.settimeout(1.0)
+                rest = sock.recv(4096)
+            assert status == 404
+        else:
+            status, headers, _, hung_up = raw_post(
+                port, [f"Content-Length: {len(smuggled)}"], smuggled, auth=False
+            )
+            assert status == 401
+            assert hung_up
+            connection, rest = headers.get("connection"), b""
+        assert connection == "close"
+        assert b"HTTP/1.1 200" not in rest, rest
+        assert engine.calls == []
+
+
 # -- Notifications and header rules ----------------------------------------
 
 
