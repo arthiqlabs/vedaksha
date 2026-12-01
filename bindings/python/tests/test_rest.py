@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 pytest.importorskip("fastapi")
-pytest.importorskip("httpx")  # required by fastapi.testclient
+pytest.importorskip("httpx2")  # required by starlette.testclient
 
 from fastapi.testclient import TestClient
 

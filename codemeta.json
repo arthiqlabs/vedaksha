@@ -7,7 +7,7 @@
   "codeRepository": "https://github.com/arthiqlabs/vedaksha",
   "url": "https://vedaksha.net",
   "softwareVersion": "11.0.0",
-  "dateModified": "2026-11-01",
+  "dateModified": "2026-12-01",
   "license": "https://spdx.org/licenses/BUSL-1.1.html",
   "programmingLanguage": [
     "Rust",
