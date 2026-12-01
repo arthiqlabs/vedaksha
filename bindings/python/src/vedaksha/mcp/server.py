@@ -134,7 +134,9 @@ def _header_rejection(
     """
     rid = request["id"]
     params = request.get("params")
-    version = _meta_version(params)
+    # `initialize` opens the legacy era whatever its `_meta` says, as the
+    # engine's dispatcher treats it, so the header rules must not see it as modern.
+    version = _ABSENT if request["method"] == "initialize" else _meta_version(params)
 
     if version is _ABSENT:
         if protocol_version is None or protocol_version in LEGACY_VERSIONS:

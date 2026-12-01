@@ -2097,7 +2097,14 @@ fn header_mismatch(why: &str) -> JsonRpcError {
 /// request; `Some(error)` means refuse it with `400`. See
 /// [`McpServer::handle_http`] for the rules.
 fn check_http_headers(request: &JsonRpcRequest, headers: &HttpHeaders<'_>) -> Option<JsonRpcError> {
-    let Some(version) = request.params.as_ref().and_then(protocol::modern_marker) else {
+    // `initialize` opens the legacy era whatever its `_meta` says, as it does
+    // in `dispatch`, so the header rules must not treat it as modern.
+    let marker = request
+        .params
+        .as_ref()
+        .and_then(protocol::modern_marker)
+        .filter(|_| request.method != "initialize");
+    let Some(version) = marker else {
         // A legacy request. `initialize` lands here and never carries the
         // header; a later request carries the revision it negotiated.
         let sent = headers.protocol_version?;
@@ -4642,6 +4649,19 @@ mod dual_era_tests {
         assert_eq!(body["result"]["protocolVersion"], "2025-06-18");
         assert_eq!(http(&natal_call(false), &none).0, 200);
         assert_eq!(http(&legacy("tools/list", Value::Null), &none).0, 200);
+    }
+
+    #[test]
+    fn initialize_is_legacy_over_http_even_when_it_carries_modern_meta() {
+        // Stdio and `dispatch` already treat it so; the header rules must
+        // agree, or the same message is served on one transport and refused on
+        // the other.
+        let (status, body) = http(
+            &modern("initialize", json!({"protocolVersion": "2025-06-18"})),
+            &HttpHeaders::default(),
+        );
+        assert_eq!(status, 200);
+        assert_eq!(body["result"]["protocolVersion"], "2025-06-18");
     }
 
     #[test]

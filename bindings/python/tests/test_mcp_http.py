@@ -282,6 +282,16 @@ def test_a_legacy_request_needs_no_header() -> None:
         assert len(engine.calls) == 3
 
 
+def test_initialize_is_legacy_over_http_even_when_it_carries_modern_meta() -> None:
+    # The engine and stdio treat it so; the header rules must agree, or the
+    # same message is served on one transport and refused on the other.
+    body = {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {"protocolVersion": "2025-06-18", "_meta": META}}
+    with running() as (port, engine):
+        assert send(port, "POST", headers=AUTH, body=body)[0] == 200
+        assert len(engine.calls) == 1
+
+
 def test_a_legacy_request_ignores_the_modern_only_headers() -> None:
     headers = {**AUTH, "MCP-Protocol-Version": "2025-11-25", "Mcp-Method": "other/thing", "Mcp-Name": "x"}
     with running() as (port, _):
