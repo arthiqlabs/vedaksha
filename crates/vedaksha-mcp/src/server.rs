@@ -213,6 +213,11 @@ impl McpServer {
     ///   So does a modern-form request naming a legacy revision in `_meta`
     ///   (see [`protocol::names_legacy_version`]), except that its header, when
     ///   sent, must equal the `_meta` value.
+    /// * A body that is not a JSON-RPC message (not JSON, or JSON that is not an
+    ///   object with `jsonrpc`, `id` and a string `method`) is refused with
+    ///   `400` and a parse error (`-32700`, `id: null`). The transport says of
+    ///   input the server "cannot accept" that it "MUST return an HTTP error
+    ///   status code (e.g., `400 Bad Request`)".
     /// * The status of the response follows the era rules: `400` for an
     ///   unsupported version or a malformed modern `_meta`, `404` for a modern
     ///   request naming an unknown method, `200` for everything else. A tool's
@@ -234,7 +239,9 @@ impl McpServer {
                 Some(error) => (Self::error_with(&request.id, error), 400),
                 None => self.dispatch(&request),
             },
-            Err(error) => (parse_error_response(&error), 200),
+            // Input the server cannot accept is an HTTP error, not a 200 that
+            // carries one. See the doc comment above.
+            Err(error) => (parse_error_response(&error), 400),
         };
         HttpReply {
             status,
@@ -4928,11 +4935,51 @@ mod dual_era_tests {
         assert_eq!(body["error"]["code"], METHOD_NOT_FOUND);
     }
 
+    /// Bodies that are not a JSON-RPC message. The same table is in
+    /// `bindings/python/tests/test_mcp.py`
+    /// (`test_a_body_that_is_not_a_json_rpc_message_is_400_on_both_surfaces`),
+    /// and the two must keep agreeing: the Python HTTP layer forwards valid
+    /// JSON to this dispatcher, so what is a message is decided here.
+    const NOT_A_MESSAGE: [&str; 12] = [
+        "this is not json",
+        "",
+        "   ",
+        "[",
+        "[]",
+        r#""x""#,
+        "42",
+        "null",
+        "{}",
+        r#"{"jsonrpc":"2.0","id":1}"#,
+        r#"{"jsonrpc":"2.0","id":1,"method":7}"#,
+        r#"{"jsonrpc":"2.0","method":7}"#,
+    ];
+
     #[test]
-    fn unparseable_http_bodies_keep_answering_a_parse_error() {
-        let reply = McpServer::new().handle_http("this is not json", &HttpHeaders::default());
-        let body: Value = serde_json::from_str(&reply.body.unwrap()).unwrap();
-        assert_eq!(body["error"]["code"], PARSE_ERROR);
-        assert_eq!(body["id"], Value::Null);
+    fn a_body_that_is_not_a_json_rpc_message_is_400_with_a_parse_error() {
+        for raw in NOT_A_MESSAGE {
+            let reply = McpServer::new().handle_http(raw, &HttpHeaders::default());
+            assert_eq!(reply.status, 400, "{raw:?}");
+            let body: Value = serde_json::from_str(&reply.body.unwrap()).unwrap();
+            assert_eq!(body["error"]["code"], PARSE_ERROR, "{raw:?}");
+            assert_eq!(body["id"], Value::Null, "{raw:?}");
+        }
+        // The table is not vacuous: a message the dispatcher does accept is
+        // not in it.
+        let ok = McpServer::new().handle_http(
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
+            &HttpHeaders::default(),
+        );
+        assert_eq!(ok.status, 200);
+    }
+
+    #[test]
+    fn over_stdio_a_body_that_is_not_a_message_is_still_a_parse_error_reply() {
+        // `handle_message` has no status to set; the reply is the same.
+        for raw in NOT_A_MESSAGE {
+            let reply = McpServer::new().handle_message(raw).expect("answered");
+            let body: Value = serde_json::from_str(&reply).unwrap();
+            assert_eq!(body["error"]["code"], PARSE_ERROR, "{raw:?}");
+        }
     }
 }

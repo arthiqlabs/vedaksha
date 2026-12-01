@@ -253,6 +253,41 @@ def test_a_legacy_version_in_meta_is_served_in_that_revisions_shape(server: McpS
         assert (status, body["result"]) == (200, {}), version  # type: ignore[index]
 
 
+# The same bodies as `NOT_A_MESSAGE` in crates/vedaksha-mcp/src/server.rs. The two
+# lists must keep agreeing: this layer forwards valid JSON to the engine, so
+# what counts as a message is decided there.
+NOT_A_MESSAGE = [
+    "this is not json",
+    "",
+    "   ",
+    "[",
+    "[]",
+    '"x"',
+    "42",
+    "null",
+    "{}",
+    '{"jsonrpc":"2.0","id":1}',
+    '{"jsonrpc":"2.0","id":1,"method":7}',
+    '{"jsonrpc":"2.0","method":7}',
+]
+
+
+def test_a_body_that_is_not_a_json_rpc_message_is_400_on_both_surfaces(
+    server: McpServer,
+) -> None:
+    for raw in NOT_A_MESSAGE:
+        status, body = server.handle_http(raw)
+        assert status == 400, raw
+        assert body is not None and json.loads(body)["error"]["code"] == -32700, raw
+        assert json.loads(body)["id"] is None, raw
+        # Over stdio there is no status to set; the reply is the same.
+        reply = server.handle_raw(raw)
+        assert reply is not None and json.loads(reply)["error"]["code"] == -32700, raw
+    # Not vacuous: a message the engine accepts is not in the table.
+    status, body = server.handle_http('{"jsonrpc":"2.0","id":1,"method":"tools/list"}')
+    assert status == 200 and body is not None and "result" in json.loads(body)
+
+
 def test_modern_request_without_headers_is_refused_before_the_engine(server: McpServer) -> None:
     status, body = _http(server, _modern("tools/list"))
     assert body is not None

@@ -334,11 +334,28 @@ def test_a_header_that_says_modern_over_a_body_with_no_meta_is_400() -> None:
         assert json.loads(data)["error"]["code"] == -32020
 
 
-def test_unparseable_bodies_keep_answering_a_parse_error() -> None:
-    server = McpServer(engine=CannedEngine())  # type: ignore[arg-type]
-    status, body = server.handle_http("this is not json")
-    assert status == 200
-    assert body is not None and json.loads(body)["error"]["code"] == -32700
+def test_an_unparseable_body_is_400_with_a_parse_error_and_never_reaches_the_engine() -> None:
+    # "If the server cannot accept [the input], it MUST return an HTTP error
+    # status code (e.g., 400 Bad Request)": a 200 would say it was accepted.
+    engine = CannedEngine()
+    server = McpServer(engine=engine)  # type: ignore[arg-type]
+    for raw in ["this is not json", "", "   ", "[", '{"jsonrpc":']:
+        status, body = server.handle_http(raw)
+        assert status == 400, raw
+        assert body is not None
+        assert json.loads(body) == {
+            "jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}
+        }
+    assert engine.calls == []
+    with running() as (port, _):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            conn.request("POST", "/mcp", body=b"not json", headers=AUTH)
+            resp = conn.getresponse()
+            assert resp.status == 400
+            assert json.loads(resp.read())["error"]["code"] == -32700
+        finally:
+            conn.close()
 
 
 # -- A legacy revision named in `_meta` --------------------------------------
@@ -438,6 +455,15 @@ def test_status_follows_the_era_rules(
     request_: dict[str, Any], response: dict[str, Any], status: int
 ) -> None:
     assert _status_for(request_, response) == status
+
+
+def test_a_parse_error_from_the_engine_is_400_whatever_the_request_looked_like() -> None:
+    # Valid JSON that is not a JSON-RPC message reaches the engine, which
+    # refuses it; the status follows the refusal.
+    parse_error = _error(-32700)
+    for request in ([], "x", 42, None, {}, {"jsonrpc": "2.0", "id": 1}):
+        assert _status_for(request, parse_error) == 400, request
+    assert _status_for(_modern("tools/list"), {"jsonrpc": "2.0", "id": 1, "result": {}}) == 200
 
 
 def test_the_status_reaches_the_client_through_handle_http() -> None:

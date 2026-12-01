@@ -34,6 +34,7 @@ SUPPORTED_VERSIONS = MODERN_VERSIONS + LEGACY_VERSIONS
 META_PROTOCOL_VERSION = "io.modelcontextprotocol/protocolVersion"
 META_CLIENT_CAPABILITIES = "io.modelcontextprotocol/clientCapabilities"
 
+PARSE_ERROR = -32700
 METHOD_NOT_FOUND = -32601
 INVALID_PARAMS = -32602
 HEADER_MISMATCH = -32020
@@ -41,7 +42,9 @@ UNSUPPORTED_PROTOCOL_VERSION = -32022
 
 _ABSENT = object()
 
-_PARSE_ERROR = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}
+_PARSE_ERROR = {
+    "jsonrpc": "2.0", "id": None, "error": {"code": PARSE_ERROR, "message": "Parse error"},
+}
 
 
 def origin_allowed(origin: str | None, allowed: str = "*", auth_required: bool = True) -> bool:
@@ -217,8 +220,9 @@ def _header_rejection(
 def _status_for(request: Any, response: Any) -> int:
     """The HTTP status for an engine response, from the request and the error code.
 
-    Only era-validation failures are not ``200``: ``-32022`` and a malformed
-    modern ``_meta`` are ``400``, and an unknown method in a modern request is
+    Only era-validation failures are not ``200``: a body the engine cannot parse
+    as a JSON-RPC request (``-32700``), ``-32022`` and a malformed modern
+    ``_meta`` are ``400``, and an unknown method in a modern request is
     ``404``. A request naming a legacy revision in ``_meta`` is served as that
     revision serves it, so it is always ``200``. A tool's own error stays
     ``200``, because a dual-era client
@@ -226,9 +230,15 @@ def _status_for(request: Any, response: Any) -> int:
     proof of a legacy server. Mirrors the status ``McpServer::dispatch``
     returns in ``server.rs``.
     """
-    if not isinstance(request, dict) or not isinstance(response, dict):
+    if not isinstance(response, dict):
         return 200
     error = response.get("error")
+    # Valid JSON that is not a JSON-RPC request (`[]`, `{"id": 1}`) is refused
+    # by the engine as a parse error, whatever the request looked like.
+    if isinstance(error, dict) and error.get("code") == PARSE_ERROR:
+        return 400
+    if not isinstance(request, dict):
+        return 200
     if not isinstance(error, dict) or request.get("method") == "initialize":
         return 200
     params = request.get("params")
@@ -292,14 +302,19 @@ class McpServer:
         Returns ``(status, body)``; a ``None`` body is a notification, answered
         ``202`` with nothing. The header arguments are the values of
         ``MCP-Protocol-Version``, ``Mcp-Method`` and ``Mcp-Name``. The rules
-        are those of ``McpServer::handle_http`` in the Rust crate: a modern
-        request without matching headers is ``400`` with ``-32020``, a legacy
-        one needs none, and the status of the response follows the era rules.
+        are those of ``McpServer::handle_http`` in the Rust crate: a body that is
+        not a JSON-RPC message is ``400`` with a parse error, a modern request
+        without matching headers is ``400`` with ``-32020``, a legacy one needs
+        none, and the status of the response follows the era rules.
         """
         try:
             request = json.loads(raw)
         except json.JSONDecodeError:
-            return 200, json.dumps(_PARSE_ERROR)
+            # Input the server cannot accept is an HTTP error, not a 200 that
+            # carries one: the Streamable HTTP rule is that a server that
+            # cannot accept the input "MUST return an HTTP error status code
+            # (e.g., 400 Bad Request)".
+            return 400, json.dumps(_PARSE_ERROR)
         if _is_notification(request):
             return 202, None
         if isinstance(request, dict) and "id" in request and isinstance(request.get("method"), str):
