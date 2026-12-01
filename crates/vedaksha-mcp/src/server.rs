@@ -1226,8 +1226,8 @@ impl McpServer {
                 .map_err(|e| McpError::invalid_parameter("arguments", &e.to_string()))?;
         crate::tools::compute_gochara::validate(&input)?;
 
-        let table = match input.vedha_table.as_deref().unwrap_or("Bphs29") {
-            "Bphs29" => VedhaTable::Bphs29,
+        let table = match input.vedha_table.as_deref().unwrap_or("Phaladeepika26") {
+            "Phaladeepika26" => VedhaTable::Phaladeepika26,
             other => {
                 return Err(McpError::invalid_parameter(
                     "vedha_table",

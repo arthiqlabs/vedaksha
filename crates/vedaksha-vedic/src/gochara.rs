@@ -9,7 +9,9 @@
 //! rules (Sun/Moon mutual, Jupiter/Mercury, Saturn/Rahu, etc.) are applied
 //! by the caller via [`apply_vedha_exemptions`] or downstream.
 //!
-//! Source: BPHS Ch.29.
+//! Source: Phaladeepika ch. 26 (Gochara), whose favourable places and vedha
+//! places agree with Muhurta Chintamani ch. 4. Through v10 this module cited
+//! BPHS ch. 29, which is the chapter on bhava padas and carries no vedha table.
 
 use serde::{Deserialize, Serialize};
 
@@ -21,8 +23,10 @@ use crate::graha::Graha;
 /// the table that matches the school the caller is interpreting against.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum VedhaTable {
-    /// Table from BPHS Ch.29.
-    Bphs29,
+    /// The vedha places of Phaladeepika ch. 26, which Muhurta Chintamani
+    /// ch. 4 gives in the same order. Named `Bphs29` through v10, after a
+    /// chapter that does not carry this table.
+    Phaladeepika26,
 }
 
 /// Reference point Gochara is read from.
@@ -34,7 +38,7 @@ pub enum GocharaReference {
     Lagna,
 }
 
-/// Classical favourable / neutral / unfavourable verdict from BPHS Ch.29.
+/// Classical favourable / unfavourable verdict from Phaladeepika ch. 26.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum GocharaEffect {
     /// Listed as favourable for this graha at this house from the reference.
@@ -54,7 +58,7 @@ pub struct GrahaGochara {
     pub natal_reference_rashi: u8,
     /// House from the reference (1–12).
     pub house_from_natal: u8,
-    /// Classical verdict per BPHS Ch.29.
+    /// Classical verdict per Phaladeepika ch. 26.
     pub classical_effect: GocharaEffect,
     /// Other grahas currently in the corresponding vedha house, before any
     /// school-specific exemption filter is applied. Empty when the
@@ -86,7 +90,7 @@ pub struct TransitPositions {
     pub saturn: u8,
 }
 
-// BPHS Ch.29 — favourable house numbers (1-indexed) per graha.
+// Phaladeepika ch. 26: favourable house numbers (1-indexed) per graha.
 // Anything not listed here is unfavourable.
 const FAVOURABLE_HOUSES: [(Graha, &[u8]); 7] = [
     (Graha::Sun, &[3, 6, 10, 11]),
@@ -98,10 +102,17 @@ const FAVOURABLE_HOUSES: [(Graha, &[u8]); 7] = [
     (Graha::Saturn, &[3, 6, 11]),
 ];
 
-// BPHS Ch.29 — vedha (obstruction) pair table.
-// (favourable_house_for_graha, vedha_house) — when another graha occupies
+// Phaladeepika ch. 26: vedha (obstruction) pair table, in agreement with
+// Muhurta Chintamani ch. 4.
+// (favourable_house_for_graha, vedha_house): when another graha occupies
 // the vedha house, the favourable transit is obstructed.
-const BPHS29_VEDHA: [(Graha, &[(u8, u8)]); 7] = [
+//
+// The texts give each graha's favourable places and its vedha places as two
+// lists read in step. Venus's favourable list runs ...8, 9, 12, 11 (12 before
+// 11) against vedha places ...5, 11, 6, 3, so the 12th is obstructed from the
+// 6th and the 11th from the 3rd. Through v10 the favourable column was sorted
+// ascending without carrying the vedha column, which swapped these two.
+const PHALADEEPIKA26_VEDHA: [(Graha, &[(u8, u8)]); 7] = [
     (Graha::Sun, &[(3, 9), (6, 12), (10, 4), (11, 5)]),
     (
         Graha::Moon,
@@ -123,8 +134,8 @@ const BPHS29_VEDHA: [(Graha, &[(u8, u8)]); 7] = [
             (5, 9),
             (8, 5),
             (9, 11),
-            (11, 6),
-            (12, 3),
+            (11, 3),
+            (12, 6),
         ],
     ),
     (Graha::Saturn, &[(3, 12), (6, 9), (11, 5)]),
@@ -152,8 +163,8 @@ fn favourable_houses_for(graha: Graha) -> &'static [u8] {
 #[inline]
 fn vedha_pairs_for(graha: Graha, table: VedhaTable) -> &'static [(u8, u8)] {
     match table {
-        VedhaTable::Bphs29 => {
-            for (g, pairs) in BPHS29_VEDHA {
+        VedhaTable::Phaladeepika26 => {
+            for (g, pairs) in PHALADEEPIKA26_VEDHA {
                 if g == graha {
                     return pairs;
                 }
@@ -205,10 +216,10 @@ fn transit_sign_of(graha: Graha, t: TransitPositions) -> Option<u8> {
 /// verdicts and raw vedha candidates. School-specific exemption rules are
 /// the caller's responsibility (see [`apply_vedha_exemptions`]).
 ///
-/// Rahu and Ketu are never returned — BPHS Ch.29 Gochara is silent on the
-/// nodes.
+/// Rahu and Ketu are never returned: the favourable-place and vedha tables
+/// this follows list the seven grahas only.
 ///
-/// Source: BPHS Ch.29.
+/// Source: Phaladeepika ch. 26.
 #[must_use]
 pub fn compute_gochara(
     transits: &TransitPositions,
@@ -326,7 +337,7 @@ mod tests {
 
     #[test]
     fn returns_seven_entries_excluding_nodes() {
-        let g = compute_gochara(&sample_transits(), 0, VedhaTable::Bphs29);
+        let g = compute_gochara(&sample_transits(), 0, VedhaTable::Phaladeepika26);
         assert_eq!(g.len(), 7);
         for entry in &g {
             assert!(matches!(
@@ -347,7 +358,7 @@ mod tests {
         // Reference at sign 0, Sun at sign 2 → 3rd house from natal.
         let mut t = sample_transits();
         t.sun = 2;
-        let g = compute_gochara(&t, 0, VedhaTable::Bphs29);
+        let g = compute_gochara(&t, 0, VedhaTable::Phaladeepika26);
         let sun = g.iter().find(|e| e.graha == Graha::Sun).unwrap();
         assert_eq!(sun.house_from_natal, 3);
         assert_eq!(sun.classical_effect, GocharaEffect::Favourable);
@@ -358,7 +369,7 @@ mod tests {
         // Sun at the reference sign → 1st house, not in [3,6,10,11].
         let mut t = sample_transits();
         t.sun = 0;
-        let g = compute_gochara(&t, 0, VedhaTable::Bphs29);
+        let g = compute_gochara(&t, 0, VedhaTable::Phaladeepika26);
         let sun = g.iter().find(|e| e.graha == Graha::Sun).unwrap();
         assert_eq!(sun.house_from_natal, 1);
         assert_eq!(sun.classical_effect, GocharaEffect::Unfavourable);
@@ -367,7 +378,7 @@ mod tests {
 
     #[test]
     fn vedha_only_attached_to_favourable_transits() {
-        let g = compute_gochara(&sample_transits(), 0, VedhaTable::Bphs29);
+        let g = compute_gochara(&sample_transits(), 0, VedhaTable::Phaladeepika26);
         for entry in &g {
             if entry.classical_effect == GocharaEffect::Unfavourable {
                 assert!(
@@ -380,7 +391,7 @@ mod tests {
 
     #[test]
     fn sun_third_house_with_planet_in_ninth_records_vedha() {
-        // BPHS Ch.29: Sun favourable 3 ↔ vedha 9.
+        // Phaladeepika ch. 26: Sun favourable 3 ↔ vedha 9.
         // Reference sign 0, Sun in 3rd (sign 2), Saturn in 9th (sign 8).
         let mut t = sample_transits();
         t.sun = 2;
@@ -391,7 +402,7 @@ mod tests {
         t.mercury = 4;
         t.jupiter = 5;
         t.venus = 10;
-        let g = compute_gochara(&t, 0, VedhaTable::Bphs29);
+        let g = compute_gochara(&t, 0, VedhaTable::Phaladeepika26);
         let sun = g.iter().find(|e| e.graha == Graha::Sun).unwrap();
         assert_eq!(sun.classical_effect, GocharaEffect::Favourable);
         assert_eq!(sun.vedha_candidates, vec![Graha::Saturn]);
@@ -411,7 +422,7 @@ mod tests {
             venus: 5,
             saturn: 6,
         };
-        let mut g = compute_gochara(&t, 0, VedhaTable::Bphs29);
+        let mut g = compute_gochara(&t, 0, VedhaTable::Phaladeepika26);
         let moon = g.iter().find(|e| e.graha == Graha::Moon).unwrap();
         assert_eq!(moon.house_from_natal, 1);
         assert!(moon.vedha_candidates.contains(&Graha::Sun));
@@ -428,7 +439,7 @@ mod tests {
     fn vedha_candidate_count_never_exceeds_six() {
         // Mathematical invariant: at most 6 other grahas can be in any one
         // sign at the same time.
-        let g = compute_gochara(&sample_transits(), 7, VedhaTable::Bphs29);
+        let g = compute_gochara(&sample_transits(), 7, VedhaTable::Phaladeepika26);
         for entry in &g {
             assert!(entry.vedha_candidates.len() <= 6);
         }
@@ -445,7 +456,7 @@ mod tests {
 
     #[test]
     fn vedha_table_is_well_formed() {
-        for (_, pairs) in BPHS29_VEDHA {
+        for (_, pairs) in PHALADEEPIKA26_VEDHA {
             for &(fav, vedha) in pairs {
                 assert!((1..=12).contains(&fav));
                 assert!((1..=12).contains(&vedha));
@@ -458,7 +469,7 @@ mod tests {
     fn vedha_pairs_only_reference_favourable_houses() {
         // Every vedha entry's `fav` must appear in the favourable list for
         // that graha — vedha is defined only against favourable transits.
-        for (graha, pairs) in BPHS29_VEDHA {
+        for (graha, pairs) in PHALADEEPIKA26_VEDHA {
             let favs = favourable_houses_for(graha);
             for &(fav, _) in pairs {
                 assert!(
@@ -475,8 +486,8 @@ mod tests {
         // sign index directly. Verify that switching reference sign
         // shifts the house numbering by the expected amount.
         let t = sample_transits();
-        let from_aries = compute_gochara(&t, 0, VedhaTable::Bphs29);
-        let from_taurus = compute_gochara(&t, 1, VedhaTable::Bphs29);
+        let from_aries = compute_gochara(&t, 0, VedhaTable::Phaladeepika26);
+        let from_taurus = compute_gochara(&t, 1, VedhaTable::Phaladeepika26);
         for (a, b) in from_aries.iter().zip(from_taurus.iter()) {
             assert_eq!(a.graha, b.graha);
             // Moving reference forward by 1 sign decrements the house from
@@ -484,5 +495,61 @@ mod tests {
             let expected = ((a.house_from_natal as i16 - 2).rem_euclid(12) + 1) as u8;
             assert_eq!(b.house_from_natal, expected);
         }
+    }
+
+    /// Venus's vedha row in full, read off Phaladeepika ch. 26 (and Muhurta
+    /// Chintamani ch. 4): favourable 1/2/3/4/5/8/9/12/11 against vedha
+    /// 8/7/1/10/9/5/11/6/3, read in step.
+    #[test]
+    fn venus_vedha_row_follows_the_text() {
+        let expected: [(u8, u8); 9] = [
+            (1, 8),
+            (2, 7),
+            (3, 1),
+            (4, 10),
+            (5, 9),
+            (8, 5),
+            (9, 11),
+            (12, 6),
+            (11, 3),
+        ];
+        let row = vedha_pairs_for(Graha::Venus, VedhaTable::Phaladeepika26);
+        assert_eq!(row.len(), expected.len());
+        for (fav, vedha) in expected {
+            assert_eq!(
+                lookup_vedha_house(Graha::Venus, fav, VedhaTable::Phaladeepika26),
+                Some(vedha),
+                "Venus favourable {fav} must be obstructed from the {vedha}th"
+            );
+        }
+    }
+
+    /// The same rule through the public entry point: Venus in the 11th with
+    /// a graha in the 3rd is obstructed, and a graha in the 6th is not.
+    #[test]
+    fn venus_eleventh_is_obstructed_from_the_third_not_the_sixth() {
+        // Reference sign 0. Venus in sign 10 (11th), Mars in sign 2 (3rd),
+        // Saturn in sign 5 (6th); nobody else in either sign.
+        let t = TransitPositions {
+            sun: 0,
+            moon: 1,
+            mars: 2,
+            mercury: 3,
+            jupiter: 4,
+            venus: 10,
+            saturn: 5,
+        };
+        let g = compute_gochara(&t, 0, VedhaTable::Phaladeepika26);
+        let venus = g.iter().find(|e| e.graha == Graha::Venus).unwrap();
+        assert_eq!(venus.house_from_natal, 11);
+        assert_eq!(venus.classical_effect, GocharaEffect::Favourable);
+        assert_eq!(venus.vedha_candidates, vec![Graha::Mars]);
+
+        // Venus in the 12th (sign 11) is obstructed from the 6th: Saturn.
+        let t12 = TransitPositions { venus: 11, ..t };
+        let g = compute_gochara(&t12, 0, VedhaTable::Phaladeepika26);
+        let venus = g.iter().find(|e| e.graha == Graha::Venus).unwrap();
+        assert_eq!(venus.house_from_natal, 12);
+        assert_eq!(venus.vedha_candidates, vec![Graha::Saturn]);
     }
 }

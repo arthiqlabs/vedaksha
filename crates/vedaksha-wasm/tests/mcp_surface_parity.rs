@@ -855,7 +855,7 @@ fn compute_drishti_surfaces_agree() {
 /// Gochara with the raw geometry (`school = "Geometry"`).
 ///
 /// Derivation, all against `natal_reference_sign = 0` so the house from the
-/// reference is simply `sign + 1`, with the BPHS Ch.29 favourable-house lists
+/// reference is simply `sign + 1`, with the Phaladeepika ch. 26 favourable-house lists
 /// and vedha pairs. A vedha candidate is another graha standing in sign
 /// `(0 + vedha_house − 1) mod 12`.
 ///   Sun     sign 2  → house 3;  favourable [3,6,10,11];      vedha 3→9  → sign 8  → Moon
@@ -863,16 +863,16 @@ fn compute_drishti_surfaces_agree() {
 ///   Mars    sign 5  → house 6;  favourable [3,6,11];         vedha 6→9  → sign 8  → Moon
 ///   Mercury sign 3  → house 4;  favourable [2,4,6,8,10,11];  vedha 4→3  → sign 2  → Sun
 ///   Jupiter sign 4  → house 5;  favourable [2,5,7,9,11];     vedha 5→4  → sign 3  → Mercury
-///   Venus   sign 10 → house 11; favourable [1,2,3,4,5,8,9,11,12]; vedha 11→6 → sign 5 → Mars
+///   Venus   sign 10 → house 11; favourable [1,2,3,4,5,8,9,11,12]; vedha 11→3 → sign 2 → Sun
 ///   Saturn  sign 11 → house 12; favourable [3,6,11]          → unfavourable, no vedha
-/// Seven entries — Rahu and Ketu are never returned, BPHS Ch.29 being silent
-/// on the nodes.
+/// Seven entries — Rahu and Ketu are never returned; the tables list the
+/// seven grahas only.
 #[test]
 fn compute_gochara_surfaces_agree_on_raw_geometry() {
     let args = serde_json::json!({
         "sun": 2, "moon": 8, "mars": 5, "mercury": 3,
         "jupiter": 4, "venus": 10, "saturn": 11,
-        "natal_reference_sign": 0, "school": "Geometry", "vedha_table": "Bphs29"
+        "natal_reference_sign": 0, "school": "Geometry", "vedha_table": "Phaladeepika26"
     });
     let out = vedaksha_wasm::compute_gochara(&args.to_string()).expect("valid input");
     compare("gochara-geometry", "compute_gochara", args, &out);
@@ -886,7 +886,7 @@ fn compute_gochara_surfaces_agree_on_raw_geometry() {
         ("Mars", 6, "Favourable", vec!["Moon"]),
         ("Mercury", 4, "Favourable", vec!["Sun"]),
         ("Jupiter", 5, "Favourable", vec!["Mercury"]),
-        ("Venus", 11, "Favourable", vec!["Mars"]),
+        ("Venus", 11, "Favourable", vec!["Sun"]),
         ("Saturn", 12, "Unfavourable", vec![]),
     ]
     .iter()
@@ -912,7 +912,7 @@ fn compute_gochara_surfaces_agree_on_raw_geometry() {
 ///
 /// Derivation from the Geometry result above: the Sun's `[Moon]` and
 /// Jupiter's `[Mercury]` are struck out; Mercury's `[Sun]`, Mars's `[Moon]`
-/// and Venus's `[Mars]` are not exempt pairs and survive.
+/// and Venus's `[Sun]` are not exempt pairs and survive.
 #[test]
 fn compute_gochara_surfaces_agree_under_the_parashari_exemptions() {
     let args = serde_json::json!({
@@ -948,7 +948,7 @@ fn compute_gochara_surfaces_agree_under_the_parashari_exemptions() {
         "Mercury↔Sun is NOT exempt, so it must survive: {v}"
     );
     assert_eq!(entries[2]["vedha_candidates"], serde_json::json!(["Moon"]));
-    assert_eq!(entries[5]["vedha_candidates"], serde_json::json!(["Mars"]));
+    assert_eq!(entries[5]["vedha_candidates"], serde_json::json!(["Sun"]));
 }
 
 /// Chara Karakas on the 8-graha scheme — the branch that adds Rahu and the

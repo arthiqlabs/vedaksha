@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 // Contact: info@arthiq.net | https://vedaksha.net
 
-//! `compute_gochara` — Gochara (transit interpretation) per BPHS Ch.29.
+//! `compute_gochara` — Gochara (transit interpretation) per Phaladeepika ch. 26.
 
 use serde::Deserialize;
 
@@ -21,8 +21,8 @@ pub struct ComputeGocharaInput {
     /// Sign index (0–11) of the natal reference point. The caller chooses
     /// whether this is the natal Moon's sign or the natal Lagna's sign.
     pub natal_reference_sign: u8,
-    /// Optional vedha pair table. Currently `"Bphs29"` is the only
-    /// supported value; defaults to `"Bphs29"` when absent.
+    /// Optional vedha pair table. Currently `"Phaladeepika26"` is the only
+    /// supported value; defaults to `"Phaladeepika26"` when absent.
     pub vedha_table: Option<String>,
     /// Optional school exemption profile applied to the raw vedha
     /// candidate list. `"Geometry"` (default) returns raw candidates;
@@ -35,7 +35,7 @@ pub fn definition() -> super::ToolDefinition {
     super::ToolDefinition {
         name: "compute_gochara",
         description: "Compute Gochara (transit interpretation) for the seven grahas against a \
-            natal reference sign per BPHS Ch.29. Returns favourable/unfavourable verdict, \
+            natal reference sign per Phaladeepika ch. 26. Returns favourable/unfavourable verdict, \
             house from natal, and raw vedha (obstruction) candidates per planet. The natal \
             reference sign is the caller's choice — typically the natal Moon's sign \
             (Chandra Gochara) or the natal Lagna's sign. Rahu and Ketu are not included.",
@@ -57,9 +57,9 @@ pub fn definition() -> super::ToolDefinition {
                 },
                 "vedha_table": {
                     "type": "string",
-                    "enum": ["Bphs29"],
-                    "default": "Bphs29",
-                    "description": "Vedha pair table source"
+                    "enum": ["Phaladeepika26"],
+                    "default": "Phaladeepika26",
+                    "description": "Vedha pair table source: the vedha places of Phaladeepika ch. 26, which agree with Muhurta Chintamani ch. 4"
                 },
                 "school": {
                     "type": "string",
@@ -155,11 +155,11 @@ pub fn validate(input: &ComputeGocharaInput) -> Result<(), McpError> {
 
     if let Some(table) = input.vedha_table.as_deref() {
         match table {
-            "Bphs29" => {}
+            "Phaladeepika26" => {}
             other => {
                 return Err(McpError::invalid_parameter(
                     "vedha_table",
-                    &format!("unknown table '{other}'; expected 'Bphs29'"),
+                    &format!("unknown table '{other}'; expected 'Phaladeepika26'"),
                 ));
             }
         }

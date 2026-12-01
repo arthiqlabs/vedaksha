@@ -1034,9 +1034,9 @@ fn compute_gochara_inner(input_json: &str) -> Result<String, String> {
     let table = match v
         .get("vedha_table")
         .and_then(|x| x.as_str())
-        .unwrap_or("Bphs29")
+        .unwrap_or("Phaladeepika26")
     {
-        "Bphs29" => VedhaTable::Bphs29,
+        "Phaladeepika26" => VedhaTable::Phaladeepika26,
         other => return Err(format!("unknown vedha_table '{other}'")),
     };
     let school = match v
@@ -1057,12 +1057,12 @@ fn compute_gochara_inner(input_json: &str) -> Result<String, String> {
     serde_json::to_string(&serde_json::json!({ "entries": entries })).map_err(|e| e.to_string())
 }
 
-/// Compute Gochara (transit interpretation) per BPHS Ch.29.
+/// Compute Gochara (transit interpretation) per Phaladeepika ch. 26.
 ///
 /// # Arguments
 /// * `input_json` — JSON object with integer sign-index fields for the seven
 ///   transiting grahas (`"sun"`, `"moon"`, …, `"saturn"`), `"natal_reference_sign"`
-///   (0–11), and optional `"vedha_table"` ("Bphs29") and `"school"` ("Geometry"
+///   (0–11), and optional `"vedha_table"` ("Phaladeepika26") and `"school"` ("Geometry"
 ///   or "Parashari").
 ///
 /// # Returns
