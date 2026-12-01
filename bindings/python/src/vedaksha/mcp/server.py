@@ -56,7 +56,9 @@ def origin_allowed(origin: str | None, allowed: str = "*") -> bool:
     """
     if origin is None:
         return True
-    return allowed == "*" or origin.strip().rstrip("/").lower() == allowed.strip().rstrip("/").lower()
+    if allowed == "*":
+        return True
+    return origin.strip().rstrip("/").lower() == allowed.strip().rstrip("/").lower()
 
 
 def decode_header_value(raw: str) -> str | None:
@@ -66,7 +68,8 @@ def decode_header_value(raw: str) -> str | None:
     sentinel was present but its payload is not valid Base64 or UTF-8.
     """
     opening, closing = "=?base64?", "?="
-    if not (raw.startswith(opening) and raw.endswith(closing) and len(raw) >= len(opening) + len(closing)):
+    wrapped = raw.startswith(opening) and raw.endswith(closing)
+    if not (wrapped and len(raw) >= len(opening) + len(closing)):
         return raw
     payload = raw[len(opening):-len(closing)]
     try:
@@ -199,8 +202,9 @@ def _status_for(request: Any, response: Any) -> int:
     if code == METHOD_NOT_FOUND:
         return 404
     if code == INVALID_PARAMS:
-        meta = params["_meta"]
-        if not isinstance(version, str) or not isinstance(meta.get(META_CLIENT_CAPABILITIES), dict):
+        meta = params.get("_meta") if isinstance(params, dict) else None
+        capabilities = meta.get(META_CLIENT_CAPABILITIES) if isinstance(meta, dict) else None
+        if not isinstance(version, str) or not isinstance(capabilities, dict):
             return 400
     return 200
 
@@ -359,7 +363,8 @@ def _build_http_server(
                         ("Access-Control-Allow-Methods", "POST, OPTIONS"),
                         (
                             "Access-Control-Allow-Headers",
-                            "Authorization, Content-Type, MCP-Protocol-Version, Mcp-Method, Mcp-Name",
+                            "Authorization, Content-Type, "
+                            "MCP-Protocol-Version, Mcp-Method, Mcp-Name",
                         ),
                     ),
                 )
@@ -389,7 +394,7 @@ def _build_http_server(
 
         do_GET = do_POST = do_OPTIONS = do_DELETE = do_PUT = do_PATCH = do_HEAD = _handle
 
-        def log_message(self, *args: Any) -> None:  # silence default logging
+        def log_message(self, format: str, *args: Any) -> None:  # silence default logging
             pass
 
     return ThreadingHTTPServer((host, port), Handler)

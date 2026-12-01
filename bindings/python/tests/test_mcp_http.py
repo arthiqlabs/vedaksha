@@ -155,7 +155,10 @@ def test_origin_allowed_matches_the_rust_rule() -> None:
     assert origin_allowed("https://app.example", allowed)
     assert origin_allowed("HTTPS://App.Example", allowed)
     assert origin_allowed("https://app.example/", allowed)
-    for bad in ["https://evil.example", "http://app.example", "https://app.example:8443", "null", ""]:
+    bad_origins = [
+        "https://evil.example", "http://app.example", "https://app.example:8443", "null", "",
+    ]
+    for bad in bad_origins:
         assert not origin_allowed(bad, allowed), bad
 
 
@@ -274,8 +277,14 @@ def test_a_legacy_request_needs_no_header() -> None:
     # of Mcp-Method must keep working.
     with running() as (port, engine):
         for body in [
-            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
-            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "x", "arguments": {}}},
+            {
+                "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                "params": {"protocolVersion": "2025-06-18"},
+            },
+            {
+                "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                "params": {"name": "x", "arguments": {}},
+            },
             LIST,
         ]:
             assert send(port, "POST", headers=AUTH, body=body)[0] == 200
@@ -293,7 +302,9 @@ def test_initialize_is_legacy_over_http_even_when_it_carries_modern_meta() -> No
 
 
 def test_a_legacy_request_ignores_the_modern_only_headers() -> None:
-    headers = {**AUTH, "MCP-Protocol-Version": "2025-11-25", "Mcp-Method": "other/thing", "Mcp-Name": "x"}
+    headers = {
+        **AUTH, "MCP-Protocol-Version": "2025-11-25", "Mcp-Method": "other/thing", "Mcp-Name": "x",
+    }
     with running() as (port, _):
         assert send(port, "POST", headers=headers, body=LIST)[0] == 200
 
@@ -346,8 +357,16 @@ def _error(code: int) -> dict[str, Any]:
         (_modern("tools/list"), _error(-32022), 400),
         (_modern("tools/list"), _error(-32601), 404),
         (_modern("ping"), _error(-32601), 404),
-        (_modern("tools/list", {"io.modelcontextprotocol/protocolVersion": MODERN}), _error(-32602), 400),
-        (_modern("tools/list", {"io.modelcontextprotocol/protocolVersion": 7}), _error(-32602), 400),
+        (
+            _modern("tools/list", {"io.modelcontextprotocol/protocolVersion": MODERN}),
+            _error(-32602),
+            400,
+        ),
+        (
+            _modern("tools/list", {"io.modelcontextprotocol/protocolVersion": 7}),
+            _error(-32602),
+            400,
+        ),
         # A tool's own error stays 200, so a dual-era client probing with a
         # call does not read a 4xx as a legacy server.
         (_modern("tools/call", name="x", arguments={}), _error(-32602), 200),
@@ -359,7 +378,9 @@ def _error(code: int) -> dict[str, Any]:
         (_modern("initialize"), _error(-32601), 200),
     ],
 )
-def test_status_follows_the_era_rules(request_: dict[str, Any], response: dict[str, Any], status: int) -> None:
+def test_status_follows_the_era_rules(
+    request_: dict[str, Any], response: dict[str, Any], status: int
+) -> None:
     assert _status_for(request_, response) == status
 
 

@@ -134,7 +134,9 @@ def _http(server: McpServer, request: dict, **headers: str) -> tuple[int, dict |
     return status, None if body is None else json.loads(body)
 
 
-def test_engine_discover_lists_the_versions_this_transport_checks_against(server: McpServer) -> None:
+def test_engine_discover_lists_the_versions_this_transport_checks_against(
+    server: McpServer,
+) -> None:
     from vedaksha.mcp.server import SUPPORTED_VERSIONS
 
     result = json.loads(server.handle_raw(json.dumps(_modern("server/discover"))))["result"]

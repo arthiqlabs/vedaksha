@@ -101,19 +101,21 @@ fn main() {
     }
 
     if transport_from(&args) == Transport::Http {
-        #[cfg(feature = "http")]
-        {
-            let port = parse_port(&args);
-            run_http(port, &args);
-        }
-        #[cfg(not(feature = "http"))]
-        {
-            eprintln!("HTTP transport not available. Build with --features http");
-            std::process::exit(1);
-        }
+        serve_http_or_exit(&args);
     } else {
         run_stdio();
     }
+}
+
+#[cfg(feature = "http")]
+fn serve_http_or_exit(args: &[String]) {
+    run_http(parse_port(args), args);
+}
+
+#[cfg(not(feature = "http"))]
+fn serve_http_or_exit(_args: &[String]) {
+    eprintln!("HTTP transport not available. Build with --features http");
+    std::process::exit(1);
 }
 
 fn run_stdio() {
@@ -524,6 +526,7 @@ fn parse_host(args: &[String]) -> String {
     std::env::var("VEDAKSHA_MCP_HOST").unwrap_or_else(|_| "0.0.0.0".to_string())
 }
 
+#[cfg(feature = "http")]
 fn parse_port(args: &[String]) -> u16 {
     for (i, arg) in args.iter().enumerate() {
         if arg == "--port"
