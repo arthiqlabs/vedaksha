@@ -2121,6 +2121,14 @@ fn check_http_headers(request: &JsonRpcRequest, headers: &HttpHeaders<'_>) -> Op
         };
     };
 
+    // An unsupported revision is answered -32022 before its headers are
+    // judged: the header rules are this revision's, a later one may differ,
+    // and -32022 is the answer the spec tells a client to recover from.
+    if let Some(v) = version.as_str()
+        && !protocol::MODERN_VERSIONS.contains(&v)
+    {
+        return Some(unsupported_version_error(v));
+    }
     let Some(sent) = headers.protocol_version else {
         return Some(header_mismatch("MCP-Protocol-Version header is required"));
     };
@@ -4587,6 +4595,23 @@ mod dual_era_tests {
                 .unwrap()
                 .contains("Mcp-Method")
         );
+    }
+
+    #[test]
+    fn an_unsupported_modern_version_is_answered_before_its_headers_are_judged() {
+        // A later revision's client whose headers differ from this revision's
+        // must still learn the supported list (-32022), not a header error.
+        let mut body = modern("tools/list", json!({}));
+        body["params"]["_meta"][protocol::META_PROTOCOL_VERSION] = json!("2099-01-01");
+        let headers = HttpHeaders {
+            protocol_version: Some("2099-01-01"),
+            mcp_method: None,
+            mcp_name: None,
+        };
+        let (status, reply) = http(&body, &headers);
+        assert_eq!(status, 400);
+        assert_eq!(reply["error"]["code"], -32022);
+        assert_eq!(reply["error"]["data"]["requested"], "2099-01-01");
     }
 
     #[test]

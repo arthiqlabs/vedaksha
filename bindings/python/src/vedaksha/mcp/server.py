@@ -44,21 +44,35 @@ _ABSENT = object()
 _PARSE_ERROR = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}
 
 
-def origin_allowed(origin: str | None, allowed: str = "*") -> bool:
+def origin_allowed(origin: str | None, allowed: str = "*", auth_required: bool = True) -> bool:
     """Whether a request's ``Origin`` header is acceptable.
 
     No ``Origin`` is always allowed: browsers attach one to a cross-origin
     request, and a DNS-rebinding page is a browser page, while every
-    non-browser client sends none. A present ``Origin`` is allowed when
-    ``allowed`` is ``*`` (the default, every origin) or equals it,
-    case-insensitively and ignoring a trailing slash. Same rule as
+    non-browser client sends none. A present ``Origin`` equal to ``allowed``
+    (case-insensitively, ignoring a trailing slash) is allowed. ``*``, the
+    default, admits every origin only while a bearer token is required; with
+    auth off it admits loopback origins alone, since nothing else would stop a
+    page on any site from calling the server. Same rule as
     ``vedaksha_mcp::protocol::origin_allowed``.
     """
     if origin is None:
         return True
     if allowed == "*":
-        return True
+        return auth_required or _is_loopback_origin(origin)
     return origin.strip().rstrip("/").lower() == allowed.strip().rstrip("/").lower()
+
+
+def _is_loopback_origin(origin: str) -> bool:
+    scheme_sep = origin.strip().find("://")
+    if scheme_sep < 0:
+        return False
+    authority = origin.strip()[scheme_sep + 3:].split("/", 1)[0]
+    if authority.startswith("["):
+        host = authority[1:].split("]", 1)[0]
+    else:
+        host = authority.split(":", 1)[0]
+    return host.lower() == "localhost" or host in ("127.0.0.1", "::1")
 
 
 def decode_header_value(raw: str) -> str | None:
@@ -152,6 +166,10 @@ def _header_rejection(
             )
         return _unsupported_version_body(rid, protocol_version)
 
+    # An unsupported revision is answered -32022 before its headers are judged,
+    # as in check_http_headers.
+    if isinstance(version, str) and version not in MODERN_VERSIONS:
+        return _unsupported_version_body(rid, version)
     if protocol_version is None:
         return _mismatch_body(rid, "MCP-Protocol-Version header is required")
     if version != protocol_version:
@@ -346,7 +364,7 @@ def _build_http_server(
             the MCP endpoint), authentication, and last the body. Same order as
             ``route`` in the Rust binary.
             """
-            if not origin_allowed(self.headers.get("Origin"), allowed_origin):
+            if not origin_allowed(self.headers.get("Origin"), allowed_origin, token is not None):
                 self._send(403, b'{"error":"origin not allowed"}')
                 return
             if self.path == "/health":

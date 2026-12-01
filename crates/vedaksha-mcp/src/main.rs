@@ -389,7 +389,11 @@ fn route(
     headers: &RequestHeaders,
     read_body: impl FnOnce() -> io::Result<String>,
 ) -> Reply {
-    if !vedaksha_mcp::protocol::origin_allowed(headers.origin.as_deref(), &policy.cors_origin) {
+    if !vedaksha_mcp::protocol::origin_allowed(
+        headers.origin.as_deref(),
+        &policy.cors_origin,
+        policy.auth.token.is_some(),
+    ) {
         return Reply::json(403, r#"{"error":"origin not allowed"}"#);
     }
 
@@ -630,6 +634,21 @@ mod tests {
     }
 
     #[test]
+    fn a_wildcard_origin_without_auth_refuses_a_foreign_page() {
+        let p = policy(None, "*");
+        let reply = call(&p, "POST", "/mcp", &origin("https://evil.example"), LIST);
+        assert_eq!(reply.status, 403);
+        let reply = call(&p, "POST", "/mcp", &origin("http://localhost:5173"), LIST);
+        assert_eq!(reply.status, 200);
+        let p = policy(Some("s3cr3t"), "*");
+        let reply = call(&p, "POST", "/mcp", &origin("https://evil.example"), LIST);
+        assert_eq!(
+            reply.status, 401,
+            "with auth on, `*` admits the origin and the token decides"
+        );
+    }
+
+    #[test]
     fn the_origin_check_comes_before_authentication() {
         // A rebinding page has no token; it must be told 403, not 401, so the
         // answer does not depend on credentials it cannot have.
@@ -649,15 +668,9 @@ mod tests {
     }
 
     #[test]
-    fn the_default_wildcard_admits_every_origin() {
+    fn the_default_wildcard_admits_a_loopback_page_without_auth() {
         let p = policy(None, "*");
-        let reply = call(
-            &p,
-            "POST",
-            "/mcp",
-            &origin("https://anywhere.example"),
-            LIST,
-        );
+        let reply = call(&p, "POST", "/mcp", &origin("http://127.0.0.1:5173"), LIST);
         assert_eq!(reply.status, 200);
         assert_eq!(reply.header("Access-Control-Allow-Origin"), Some("*"));
     }

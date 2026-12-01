@@ -160,19 +160,41 @@ fn base64_decode(s: &str) -> Option<Vec<u8>> {
 ///   request and a DNS-rebinding page is a browser page, while a command-line
 ///   or server-side client sends none, and rejecting it would break every
 ///   non-browser client.
-/// * A present `Origin` is allowed when `allowed` is `*`, which is the default
-///   and is the operator saying every origin is valid, or when it equals
-///   `allowed` (case-insensitively, ignoring a trailing slash).
+/// * A present `Origin` equal to `allowed` (case-insensitively, ignoring a
+///   trailing slash) is allowed.
+/// * `allowed` of `*`, the default, admits every origin only while requests
+///   need a bearer token (`auth_required`): a rebinding page cannot hold the
+///   token, so the token is what stops it. With auth off (`--insecure-no-auth`)
+///   nothing else would, so `*` then admits loopback origins alone
+///   (`localhost`, `127.0.0.1`, `[::1]`, any scheme and port). Without this, a
+///   page on any site could POST a CORS simple request to an unauthenticated
+///   server and read the answer.
 #[must_use]
-pub fn origin_allowed(origin: Option<&str>, allowed: &str) -> bool {
+pub fn origin_allowed(origin: Option<&str>, allowed: &str, auth_required: bool) -> bool {
     let Some(origin) = origin else {
         return true;
     };
-    allowed == "*"
-        || origin
-            .trim()
-            .trim_end_matches('/')
-            .eq_ignore_ascii_case(allowed.trim().trim_end_matches('/'))
+    if allowed == "*" {
+        return auth_required || is_loopback_origin(origin);
+    }
+    origin
+        .trim()
+        .trim_end_matches('/')
+        .eq_ignore_ascii_case(allowed.trim().trim_end_matches('/'))
+}
+
+/// Whether an `Origin` value (`scheme://host[:port]`) names a loopback host.
+fn is_loopback_origin(origin: &str) -> bool {
+    let Some((_, rest)) = origin.trim().split_once("://") else {
+        return false;
+    };
+    let authority = rest.split('/').next().unwrap_or("");
+    let host = if let Some(v6) = authority.strip_prefix('[') {
+        v6.split(']').next().map_or("", |h| h)
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "::1"
 }
 
 #[cfg(test)]
@@ -295,26 +317,60 @@ mod tests {
 
     #[test]
     fn origin_absent_is_always_allowed() {
-        assert!(origin_allowed(None, "*"));
-        assert!(origin_allowed(None, "https://app.example"));
+        for auth in [true, false] {
+            assert!(origin_allowed(None, "*", auth));
+            assert!(origin_allowed(None, "https://app.example", auth));
+        }
     }
 
     #[test]
-    fn origin_wildcard_allows_any_present_origin() {
-        assert!(origin_allowed(Some("https://evil.example"), "*"));
-        assert!(origin_allowed(Some("null"), "*"));
+    fn origin_wildcard_allows_any_present_origin_when_auth_is_required() {
+        assert!(origin_allowed(Some("https://evil.example"), "*", true));
+        assert!(origin_allowed(Some("null"), "*", true));
+    }
+
+    #[test]
+    fn origin_wildcard_without_auth_admits_loopback_only() {
+        for ok in [
+            "http://localhost",
+            "http://localhost:5173",
+            "https://LOCALHOST:8443/",
+            "http://127.0.0.1:3000",
+            "http://[::1]:8080",
+        ] {
+            assert!(origin_allowed(Some(ok), "*", false), "{ok}");
+        }
+        for bad in [
+            "https://evil.example",
+            "http://localhost.evil.example",
+            "http://127.0.0.1.evil.example",
+            "http://evil.example/localhost",
+            "null",
+            "",
+            "localhost",
+        ] {
+            assert!(!origin_allowed(Some(bad), "*", false), "{bad}");
+        }
     }
 
     #[test]
     fn origin_configured_must_match() {
         let allowed = "https://app.example";
-        assert!(origin_allowed(Some("https://app.example"), allowed));
-        assert!(origin_allowed(Some("HTTPS://App.Example"), allowed));
-        assert!(origin_allowed(Some("https://app.example/"), allowed));
-        assert!(!origin_allowed(Some("https://evil.example"), allowed));
-        assert!(!origin_allowed(Some("http://app.example"), allowed));
-        assert!(!origin_allowed(Some("https://app.example:8443"), allowed));
-        assert!(!origin_allowed(Some("null"), allowed));
-        assert!(!origin_allowed(Some(""), allowed));
+        assert!(origin_allowed(Some("https://app.example"), allowed, false));
+        assert!(origin_allowed(Some("HTTPS://App.Example"), allowed, false));
+        assert!(origin_allowed(Some("https://app.example/"), allowed, false));
+        assert!(!origin_allowed(
+            Some("https://evil.example"),
+            allowed,
+            false
+        ));
+        assert!(!origin_allowed(Some("http://app.example"), allowed, false));
+        assert!(!origin_allowed(
+            Some("https://app.example:8443"),
+            allowed,
+            false
+        ));
+        assert!(!origin_allowed(Some("null"), allowed, false));
+        assert!(!origin_allowed(Some(""), allowed, false));
     }
 }

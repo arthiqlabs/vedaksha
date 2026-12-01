@@ -24,6 +24,7 @@ from vedaksha.mcp.server import (
     SUPPORTED_VERSIONS,
     McpServer,
     _build_http_server,
+    _header_rejection,
     _status_for,
     decode_header_value,
     origin_allowed,
@@ -151,6 +152,10 @@ def test_origin_allowed_matches_the_rust_rule() -> None:
     assert origin_allowed(None, "https://app.example")
     assert origin_allowed("https://evil.example", "*")
     assert origin_allowed("null", "*")
+    for ok in ["http://localhost", "http://localhost:5173", "http://127.0.0.1:3000", "http://[::1]:8080"]:
+        assert origin_allowed(ok, "*", auth_required=False), ok
+    for bad in ["https://evil.example", "http://localhost.evil.example", "null", "", "localhost"]:
+        assert not origin_allowed(bad, "*", auth_required=False), bad
     allowed = "https://app.example"
     assert origin_allowed("https://app.example", allowed)
     assert origin_allowed("HTTPS://App.Example", allowed)
@@ -413,3 +418,13 @@ def test_header_values_in_the_sentinel_are_decoded() -> None:
     assert decode_header_value("=?base64?IHBhZGRlZCA?=") == " padded "
     assert decode_header_value("=?base64?***?=") is None
     assert decode_header_value("=?base64?/w==?=") is None
+
+
+def test_an_unsupported_modern_version_is_answered_before_its_headers() -> None:
+    meta = {**META, "io.modelcontextprotocol/protocolVersion": "2099-01-01"}
+    request = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {"_meta": meta}}
+    body = _header_rejection(request, "2099-01-01", None, None)
+    assert body is not None
+    error = json.loads(body)["error"]
+    assert error["code"] == -32022
+    assert error["data"]["requested"] == "2099-01-01"
