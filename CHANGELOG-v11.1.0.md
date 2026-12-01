@@ -77,6 +77,14 @@ and HTTP hardening.
   a client that sends its body a byte at a time no longer holds a thread
   indefinitely.
 
+## Container image
+
+- **The MCP server image runs as a non-root user**, uid and gid 10001
+  (`vedaksha`), set by number so a Kubernetes pod with
+  `runAsNonRoot: true` can verify it. The image set no user before, so the
+  HTTP server ran as root inside the container. The server writes no files
+  and listens on 3100, so it needs nothing the unprivileged user lacks.
+
 ## Release pipeline
 
 - `mcp-publisher` is pinned to v1.8.21 and its download is checked

@@ -35,11 +35,22 @@ LABEL io.modelcontextprotocol.server.name="io.github.arthiqlabs/vedaksha-vedic-a
 
 COPY --from=builder /app/target/release/vedaksha-mcp /usr/local/bin/vedaksha-mcp
 
+# Run as an unprivileged system user, named by number so Kubernetes can
+# verify `runAsNonRoot` against it. The group is created first with the
+# same id: `useradd --system` alone makes its group with a gid from the
+# system range (999), which `USER 10001:10001` would not match.
+RUN groupadd --system --gid 10001 vedaksha \
+    && useradd --system --uid 10001 --gid 10001 --no-create-home \
+       --shell /usr/sbin/nologin vedaksha
+USER 10001:10001
+
 EXPOSE 3100
 
 # HTTP mode now requires auth: set VEDAKSHA_MCP_TOKEN at runtime, e.g.
 #   docker run -e VEDAKSHA_MCP_TOKEN=… -p 3100:3100 <image>
 # The container exits immediately if the token is absent (pass
 # --insecure-no-auth only behind a trusted network boundary).
+# The server runs as uid 10001 and writes no files; a change that adds file
+# writes needs a path that user can write.
 ENTRYPOINT ["vedaksha-mcp"]
 CMD ["--http"]
