@@ -79,7 +79,7 @@ def decode_header_value(raw: str) -> str | None:
 def _meta_version(params: Any) -> Any:
     """The ``_meta`` protocol-version value of a request's params, or ``_ABSENT``.
 
-    Its presence, not its value, is what makes a request modern.
+    A request is modern when the key is present, whatever its value.
     """
     if isinstance(params, dict):
         meta = params.get("_meta")

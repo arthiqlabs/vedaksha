@@ -13,8 +13,7 @@
 //! initialize-based revisions expect, and the server never requires an
 //! `initialize` first, because the dispatcher holds no session.
 //!
-//! The list of revisions is not "everything that exists". It is the
-//! revisions whose rules this server actually meets:
+//! The list holds the revisions whose rules this server meets:
 //!
 //! * `2025-03-26` is left out. That revision says implementations "MUST
 //!   support receiving JSON-RPC batches", and no surface here accepts an
@@ -94,10 +93,10 @@ pub fn negotiate_legacy(requested: Option<&str>) -> &'static str {
 
 /// The `_meta` protocol-version value of a request's `params`, if present.
 ///
-/// Its presence, not its value, is what makes a request modern: a request
-/// naming a revision this server does not serve must still be recognised as
-/// modern so that it is refused with `UnsupportedProtocolVersionError` rather
-/// than served as legacy.
+/// A request is modern when the key is present, whatever its value. A request
+/// naming a revision this server does not serve has to be recognised as modern
+/// so that it is refused with `UnsupportedProtocolVersionError` and not served
+/// as legacy.
 #[must_use]
 pub fn modern_marker(params: &Value) -> Option<&Value> {
     params.get("_meta")?.get(META_PROTOCOL_VERSION)
