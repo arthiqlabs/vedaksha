@@ -192,13 +192,13 @@ mod tests {
         let p = precession_matrix(jd);
         let pt = p.transpose();
         let ppt = p.multiply(&pt);
-        for r in 0..3 {
-            for c in 0..3 {
+        for (r, row) in ppt.data.iter().enumerate() {
+            for (c, &v) in row.iter().enumerate() {
                 let expected = if r == c { 1.0 } else { 0.0 };
                 assert!(
-                    (ppt.data[r][c] - expected).abs() < ORTHO_EPS,
+                    (v - expected).abs() < ORTHO_EPS,
                     "P*P^T[{r}][{c}] = {} should be {expected}",
-                    ppt.data[r][c]
+                    v
                 );
             }
         }
@@ -250,23 +250,23 @@ mod tests {
         for &jd in &epochs {
             let p = precession_matrix(jd);
             // Verify the matrix is finite and orthogonal (proxy for correctness).
-            for r in 0..3 {
-                for c in 0..3 {
+            for (r, row) in p.data.iter().enumerate() {
+                for (c, &v) in row.iter().enumerate() {
                     assert!(
-                        p.data[r][c].is_finite(),
+                        v.is_finite(),
                         "precession_matrix element [{r}][{c}] is not finite at jd={jd}"
                     );
                 }
             }
             let pt = p.transpose();
             let ppt = p.multiply(&pt);
-            for r in 0..3 {
-                for c in 0..3 {
+            for (r, row) in ppt.data.iter().enumerate() {
+                for (c, &v) in row.iter().enumerate() {
                     let expected = if r == c { 1.0 } else { 0.0 };
                     assert!(
-                        (ppt.data[r][c] - expected).abs() < 1e-12,
+                        (v - expected).abs() < 1e-12,
                         "P*P^T[{r}][{c}] = {} should be {expected} at jd={jd}",
-                        ppt.data[r][c]
+                        v
                     );
                 }
             }
@@ -328,13 +328,13 @@ mod tests {
         let p = precession_matrix(JD_1582_OCT_15);
         let pt = p.transpose();
         let ppt = p.multiply(&pt);
-        for r in 0..3 {
-            for c in 0..3 {
+        for (r, row) in ppt.data.iter().enumerate() {
+            for (c, &v) in row.iter().enumerate() {
                 let expected = if r == c { 1.0 } else { 0.0 };
                 assert!(
-                    (ppt.data[r][c] - expected).abs() < 1e-10,
+                    (v - expected).abs() < 1e-10,
                     "P*P^T[{r}][{c}] = {} should be {expected} at 1582-10-15",
-                    ppt.data[r][c]
+                    v
                 );
             }
         }

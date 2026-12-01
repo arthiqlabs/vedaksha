@@ -463,21 +463,21 @@ mod tests {
     fn frame_bias_near_identity() {
         let b = frame_bias_matrix();
         // Diagonal elements should be very close to 1.0
-        for i in 0..3 {
+        for (i, row) in b.data.iter().enumerate() {
             assert!(
-                (b.data[i][i] - 1.0).abs() < 1e-10,
+                (row[i] - 1.0).abs() < 1e-10,
                 "diagonal [{i}][{i}] should be ~1.0, got {}",
-                b.data[i][i]
+                row[i]
             );
         }
         // Off-diagonal elements should be small (< 1e-4 rad ~ 20 arcsec)
-        for i in 0..3 {
-            for j in 0..3 {
+        for (i, row) in b.data.iter().enumerate() {
+            for (j, &v) in row.iter().enumerate() {
                 if i != j {
                     assert!(
-                        b.data[i][j].abs() < 1e-4,
+                        v.abs() < 1e-4,
                         "off-diagonal [{i}][{j}] should be < 1e-4, got {}",
-                        b.data[i][j]
+                        v
                     );
                 }
             }
