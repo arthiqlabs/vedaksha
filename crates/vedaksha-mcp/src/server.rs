@@ -5043,9 +5043,15 @@ mod dual_era_tests {
     /// The tools page lists "Input validation errors (e.g., date in wrong
     /// format, value out of range)" under Tool Execution Errors, "reported in
     /// tool results with `isError: true`", and says they "contain actionable
-    /// feedback that language models can use to self-correct". Every era
-    /// answers so: the dispatcher holds no session, so it cannot tell the
-    /// legacy revisions apart on stdio, and none of them says otherwise.
+    /// feedback that language models can use to self-correct". That is the
+    /// 2025-11-25 and 2026-07-28 text; the 2025-11-25 changelog says it
+    /// "Clarif[ied] that input validation errors should be returned as Tool
+    /// Execution Errors rather than Protocol Errors to enable model
+    /// self-correction". The 2025-06-18 page lists "Invalid arguments" under
+    /// Protocol Errors (and "Invalid input data" under Tool Execution Errors),
+    /// so for a client that negotiated it this is a departure. Every era
+    /// answers so anyway: the dispatcher holds no session, so it cannot tell
+    /// the legacy revisions apart on stdio. 2024-11-05 was not read.
     #[test]
     fn invalid_arguments_are_a_tool_execution_error_in_every_era() {
         for (params, code) in refused_calls() {
