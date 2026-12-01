@@ -561,12 +561,19 @@ mod tests {
         });
         let response: Value =
             serde_json::from_str(&server.handle_request(&request.to_string())).unwrap();
-        match response.get("error") {
-            Some(e) => Err(e["message"].as_str().unwrap().to_string()),
-            None => Ok(serde_json::from_str(
-                response["result"]["content"][0]["text"].as_str().unwrap(),
-            )
-            .unwrap()),
+        // A refusal is a result marked `isError` whose text is the error as
+        // JSON; a JSON-RPC `error` would mean the call never reached the tool.
+        assert!(
+            response.get("error").is_none(),
+            "protocol error: {response}"
+        );
+        let text: Value =
+            serde_json::from_str(response["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
+        if response["result"]["isError"] == true {
+            Err(text["message"].as_str().unwrap().to_string())
+        } else {
+            Ok(text)
         }
     }
 

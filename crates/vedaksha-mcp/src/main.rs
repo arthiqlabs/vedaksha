@@ -368,6 +368,31 @@ impl Reply {
     }
 }
 
+/// The largest POST body the server reads, the same cap as the Python
+/// transport's `MAX_BODY_BYTES`. A larger body is answered 413 without being
+/// buffered, so a client cannot make the server hold an unbounded body.
+#[cfg(feature = "http")]
+const MAX_BODY_BYTES: usize = 1 << 20;
+
+/// Read at most `limit` bytes of `reader` as UTF-8; one byte more is
+/// `ErrorKind::FileTooLarge`, which `route` answers with 413.
+#[cfg(feature = "http")]
+fn read_capped(reader: impl io::Read, limit: usize) -> io::Result<String> {
+    use io::Read as _;
+    // Bytes first, so an oversized body is 413 even when the cut would fall
+    // inside a multi-byte character; UTF-8 is checked only on what is kept.
+    let mut body = Vec::new();
+    let cap = u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1);
+    reader.take(cap).read_to_end(&mut body)?;
+    if body.len() > limit {
+        return Err(io::Error::new(
+            io::ErrorKind::FileTooLarge,
+            "request body too large",
+        ));
+    }
+    String::from_utf8(body).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+}
+
 /// Decide the response to one HTTP request. Order matters and is part of the
 /// contract:
 ///
@@ -443,11 +468,17 @@ fn route(
         return Reply::json(401, r#"{"error":"unauthorized"}"#).with_cors(policy);
     }
 
-    let Ok(body) = read_body() else {
-        return Reply::json(
-            400,
-            r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}"#,
-        );
+    let body = match read_body() {
+        Ok(body) => body,
+        Err(e) if e.kind() == io::ErrorKind::FileTooLarge => {
+            return Reply::json(413, r#"{"error": "request body too large"}"#).with_cors(policy);
+        }
+        Err(_) => {
+            return Reply::json(
+                400,
+                r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}"#,
+            );
+        }
     };
 
     let reply = mcp.handle_http(
@@ -503,9 +534,7 @@ fn serve_one(
     let path = request.url().to_string();
 
     let reply = route(policy, mcp, &method, &path, &headers, || {
-        let mut body = String::new();
-        request.as_reader().read_to_string(&mut body)?;
-        Ok(body)
+        read_capped(request.as_reader(), MAX_BODY_BYTES)
     });
 
     let mut response = tiny_http::Response::from_data(reply.body.unwrap_or_default().into_bytes())
@@ -758,6 +787,30 @@ mod tests {
         );
         assert_eq!(reply.status, 202);
         assert_eq!(reply.body, None);
+    }
+
+    #[test]
+    fn a_body_over_the_cap_is_413_and_one_at_the_cap_is_read() {
+        let at = "x".repeat(MAX_BODY_BYTES);
+        assert_eq!(
+            read_capped(at.as_bytes(), MAX_BODY_BYTES).unwrap().len(),
+            MAX_BODY_BYTES
+        );
+        let over = "x".repeat(MAX_BODY_BYTES + 1);
+        let err = read_capped(over.as_bytes(), MAX_BODY_BYTES).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::FileTooLarge);
+
+        let p = policy(None, "*");
+        let reply = route(
+            &p,
+            &McpServer::new(),
+            "POST",
+            "/mcp",
+            &RequestHeaders::default(),
+            || read_capped(over.as_bytes(), MAX_BODY_BYTES),
+        );
+        assert_eq!(reply.status, 413);
+        assert_eq!(json_body(&reply)["error"], "request body too large");
     }
 
     #[test]

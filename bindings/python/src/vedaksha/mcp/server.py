@@ -424,6 +424,24 @@ def _build_http_server(
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        # Socket timeout in seconds. Each connection holds a thread, and the
+        # body cap bounds memory but not time: without this a client that
+        # declares a body and sends it a byte at a time holds its thread for
+        # as long as it likes.
+        timeout = 30
+
+        def _close_if_body_unread(self) -> None:
+            """Close the connection when answering without reading a body.
+
+            A request refused before its body is read leaves that body on the
+            socket, where keep-alive would parse it as the next request
+            (request smuggling). Closing is the only safe answer, since a
+            body that was never read cannot be told from a request.
+            """
+            if self.headers.get("Content-Length", "0").strip() not in ("", "0") or (
+                self.headers.get("Transfer-Encoding") is not None
+            ):
+                self.close_connection = True
 
         def _send(
             self,
@@ -508,15 +526,19 @@ def _build_http_server(
             ``route`` in the Rust binary.
             """
             if not origin_allowed(self.headers.get("Origin"), allowed_origin, token is not None):
+                self._close_if_body_unread()
                 self._send(403, b'{"error":"origin not allowed"}')
                 return
             if self.path == "/health":
+                self._close_if_body_unread()
                 self._send(200, b'{"status":"ok"}')
                 return
             if self.path not in ("/mcp", "/"):
+                self._close_if_body_unread()
                 self._send(404, b"Not Found", ctype="text/plain")
                 return
             if self.command == "OPTIONS":
+                self._close_if_body_unread()
                 self._send(
                     204,
                     cors=True,
@@ -533,12 +555,14 @@ def _build_http_server(
             if self.command != "POST":
                 # No stream to open and no session to end; `Allow` is
                 # required on a 405.
+                self._close_if_body_unread()
                 self._send(
                     405, b"Method Not Allowed", ctype="text/plain",
                     headers=(("Allow", "POST, OPTIONS"),),
                 )
                 return
             if not self._authorized():
+                self._close_if_body_unread()
                 self._send(401, b'{"error":"unauthorized"}', cors=True)
                 return
             try:

@@ -66,7 +66,7 @@ class Vedaksha:
             # A tool that refuses answers with a result marked isError whose
             # text is the error as JSON (MCP tool execution error). Raise it
             # as the same ToolError a JSON-RPC -32602 refusal raised before
-            # 11.2.0, so callers branching on code and data keep working.
+            # 11.1.0, so callers branching on code and data keep working.
             try:
                 err = json.loads(text) if text is not None else {}
             except ValueError:
@@ -75,7 +75,7 @@ class Vedaksha:
                 err = {"message": str(err)}
             raise ToolError(
                 -32602,
-                str(err.get("message", "tool refused the call")),
+                str(err.get("message") or "tool refused the call"),
                 {
                     "error_code": err.get("error_code"),
                     "suggested_action": err.get("suggested_action"),

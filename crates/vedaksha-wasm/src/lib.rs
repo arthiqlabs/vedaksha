@@ -1557,7 +1557,7 @@ mod tests {
             assert!(out["moment"]["jd_sunrise"].as_f64().unwrap() < 2_461_338.0);
         }
 
-        /// The refusal a `tools/call` response carries, if any. Since 11.2.0
+        /// The refusal a `tools/call` response carries, if any. Since 11.1.0
         /// a tool that refuses answers with a result marked `isError` whose
         /// text is the error as JSON; a JSON-RPC `error` would mean the call
         /// never reached the tool, which none of these tests expect.
