@@ -497,6 +497,81 @@ def test_header_values_in_the_sentinel_are_decoded() -> None:
     assert decode_header_value("=?base64?/w==?=") is None
 
 
+# The same table as `PAYLOADS` in crates/vedaksha-mcp/src/protocol.rs. The two must
+# keep agreeing: a name one transport accepts and the other refuses is served by
+# one and rejected by the other.
+BASE64_PAYLOADS: list[tuple[str, str | None]] = [
+    ("", ""),
+    ("QQ", "A"),
+    ("QQ=", "A"),
+    ("QQ==", "A"),
+    ("QUI", "AB"),
+    ("QUI=", "AB"),
+    ("QUJD", "ABC"),
+    ("Zm9vYg", "foob"),
+    ("Zm9vYg=", "foob"),
+    ("Zm9vYg==", "foob"),
+    ("Zm9vYmE", "fooba"),
+    ("Zm9vYmE=", "fooba"),
+    ("5LiW55WM", "世界"),
+    ("SGVsbG8sIOS4lueVjA==", "Hello, 世界"),
+    ("SGVsbG8sIOS4lueVjA", "Hello, 世界"),
+    # Non-zero bits left over in the final group are dropped.
+    ("QR==", "A"),
+    # A final group of one character is no Base64 at all.
+    ("A", None),
+    ("AAAAA", None),
+    ("AAAAAAAAA", None),
+    # More padding than completes the final group.
+    ("QUI==", None),
+    ("QUJD=", None),
+    ("QUJD====", None),
+    ("Zm9vYg===", None),
+    ("Zm9vYmE==", None),
+    ("Zm9v=", None),
+    ("QQ===", None),
+    ("=", None),
+    ("==", None),
+    ("====", None),
+    # Padding before the end.
+    ("QQ==QQ==", None),
+    ("QQ==QQ", None),
+    ("=QQ", None),
+    ("Zg=A", None),
+    # Outside the alphabet.
+    ("Zm 9v", None),
+    ("Zm9v\n", None),
+    ("Zm9v-_", None),
+    ("QQ==\u00e9", None),
+    ("\u00e9QQ=", None),
+    # Valid Base64 of bytes that are not UTF-8.
+    ("/w==", None),
+    ("gA==", None),
+]
+
+
+@pytest.mark.parametrize(("payload", "expected"), BASE64_PAYLOADS)
+def test_base64_payloads_decode_as_the_rust_transport_decodes_them(
+    payload: str, expected: str | None
+) -> None:
+    assert decode_header_value(f"=?base64?{payload}?=") == expected
+
+
+def test_the_base64_table_is_not_vacuous() -> None:
+    assert sum(1 for _, e in BASE64_PAYLOADS if e is None) >= 20
+    assert sum(1 for _, e in BASE64_PAYLOADS if e is not None) >= 14
+    assert len(BASE64_PAYLOADS) == 40  # as many rows as the Rust table
+
+
+def test_a_mcp_name_with_a_one_character_final_group_is_refused() -> None:
+    request = {
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": "", "arguments": {}, "_meta": META},
+    }
+    body = _header_rejection(request, MODERN, "tools/call", "=?base64?A?=")
+    assert body is not None and json.loads(body)["error"]["code"] == -32020
+
+
 def test_an_unsupported_modern_version_is_answered_before_its_headers() -> None:
     meta = {**META, "io.modelcontextprotocol/protocolVersion": "2099-01-01"}
     request = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {"_meta": meta}}

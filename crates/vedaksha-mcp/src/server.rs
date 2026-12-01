@@ -4802,6 +4802,14 @@ mod dual_era_tests {
             http(&call, &headers_for("tools/call", Some("=?base64?***?="))).0,
             400
         );
+        // A final group of one character is not Base64, so it is refused as a
+        // mismatch and does not decode to an empty name.
+        let (status, body) = http(&call, &headers_for("tools/call", Some("=?base64?A?=")));
+        assert_eq!((status, &body["error"]["code"]), (400, &json!(-32020)));
+        let mut nameless = natal_call(true);
+        nameless["params"]["name"] = json!("");
+        let (status, body) = http(&nameless, &headers_for("tools/call", Some("=?base64?A?=")));
+        assert_eq!((status, &body["error"]["code"]), (400, &json!(-32020)));
     }
 
     #[test]

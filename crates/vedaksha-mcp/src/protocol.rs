@@ -145,11 +145,23 @@ pub fn decode_header_value(raw: &str) -> Option<String> {
 
 /// Standard-alphabet Base64, padding optional. Hand-rolled because the
 /// server takes no dependency for one header.
+///
+/// Accepts exactly what the Python transport accepts
+/// (`decode_header_value` in `bindings/python/src/vedaksha/mcp/server.py`):
+/// the final group of data characters is 0, 2 or 3 long, because a lone
+/// character carries 6 bits and no encoder writes it, and `=` appears only
+/// at the end, no more of it than completes the final group.
 fn base64_decode(s: &str) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(s.len() * 3 / 4);
+    let data = s.trim_end_matches('=');
+    let padding = s.len() - data.len();
+    let leftover = data.len() % 4;
+    if leftover == 1 || padding > (4 - leftover) % 4 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(data.len() * 3 / 4);
     let mut acc: u32 = 0;
     let mut bits: u32 = 0;
-    for c in s.trim_end_matches('=').bytes() {
+    for c in data.bytes() {
         let v = match c {
             b'A'..=b'Z' => c - b'A',
             b'a'..=b'z' => c - b'a' + 26,
@@ -334,6 +346,83 @@ mod tests {
         assert_eq!(decode_header_value("=?base64?***?="), None);
         // Valid Base64 of bytes that are not UTF-8.
         assert_eq!(decode_header_value("=?base64?/w==?="), None);
+    }
+
+    /// Payloads and what the header decodes them to, `None` for a refusal. The
+    /// same table is in `bindings/python/tests/test_mcp_http.py`
+    /// (`test_base64_payloads_decode_as_the_rust_transport_decodes_them`), and
+    /// the two must keep agreeing: a name one transport accepts and the other
+    /// refuses is served by one and rejected by the other.
+    const PAYLOADS: [(&str, Option<&str>); 40] = [
+        ("", Some("")),
+        ("QQ", Some("A")),
+        ("QQ=", Some("A")),
+        ("QQ==", Some("A")),
+        ("QUI", Some("AB")),
+        ("QUI=", Some("AB")),
+        ("QUJD", Some("ABC")),
+        ("Zm9vYg", Some("foob")),
+        ("Zm9vYg=", Some("foob")),
+        ("Zm9vYg==", Some("foob")),
+        ("Zm9vYmE", Some("fooba")),
+        ("Zm9vYmE=", Some("fooba")),
+        ("5LiW55WM", Some("世界")),
+        ("SGVsbG8sIOS4lueVjA==", Some("Hello, 世界")),
+        ("SGVsbG8sIOS4lueVjA", Some("Hello, 世界")),
+        // Non-zero bits left over in the final group are dropped, as Python does.
+        ("QR==", Some("A")),
+        // A final group of one character is no Base64 at all.
+        ("A", None),
+        ("AAAAA", None),
+        ("AAAAAAAAA", None),
+        // More padding than completes the final group.
+        ("QUI==", None),
+        ("QUJD=", None),
+        ("QUJD====", None),
+        ("Zm9vYg===", None),
+        ("Zm9vYmE==", None),
+        ("Zm9v=", None),
+        ("QQ===", None),
+        ("=", None),
+        ("==", None),
+        ("====", None),
+        // Padding before the end.
+        ("QQ==QQ==", None),
+        ("QQ==QQ", None),
+        ("=QQ", None),
+        ("Zg=A", None),
+        // Outside the alphabet.
+        ("Zm 9v", None),
+        ("Zm9v\n", None),
+        ("Zm9v-_", None),
+        ("QQ==\u{e9}", None),
+        ("\u{e9}QQ=", None),
+        // Valid Base64 of bytes that are not UTF-8.
+        ("/w==", None),
+        ("gA==", None),
+    ];
+
+    #[test]
+    fn base64_payloads_decode_as_the_python_transport_decodes_them() {
+        for (payload, expected) in PAYLOADS {
+            let header = format!("=?base64?{payload}?=");
+            assert_eq!(
+                decode_header_value(&header).as_deref(),
+                expected,
+                "{payload:?}"
+            );
+        }
+        // The table is not vacuous: it holds refusals and acceptances of each
+        // padding shape.
+        assert!(PAYLOADS.iter().filter(|(_, e)| e.is_none()).count() >= 20);
+        assert!(PAYLOADS.iter().filter(|(_, e)| e.is_some()).count() >= 14);
+    }
+
+    #[test]
+    fn a_final_group_of_one_character_is_refused_not_decoded_to_nothing() {
+        // `A` once decoded to the empty string, where Python refused it.
+        assert_eq!(decode_header_value("=?base64?A?="), None);
+        assert_eq!(decode_header_value("=?base64??=").as_deref(), Some(""));
     }
 
     #[test]
