@@ -207,7 +207,9 @@ Any chart converts to a property graph via `emit_graph` or `vedaksha_graph::char
 VEDAKSHA_MCP_TOKEN=… vedaksha-mcp --http --port 3100
 ```
 
-HTTP mode requires `Authorization: Bearer <token>` on every POST and refuses to start without `VEDAKSHA_MCP_TOKEN`, unless you pass `--insecure-no-auth` for a trusted network. `/health` and the informational `GET` stay open.
+HTTP mode requires `Authorization: Bearer <token>` on every POST and refuses to start without `VEDAKSHA_MCP_TOKEN`, unless you pass `--insecure-no-auth` for a trusted network. `/health` stays open. `GET` and `DELETE` on `/mcp` answer `405`, because the server offers no stream and keeps no session. A request whose `Origin` header does not match `VEDAKSHA_MCP_CORS_ORIGIN` (default `*`, every origin) is refused with `403`; a request with no `Origin` is never refused for it.
+
+The server speaks MCP revision 2026-07-28 and the initialize-based revisions 2025-11-25, 2025-06-18 and 2024-11-05 on the same endpoint and over stdio. A request that carries `_meta["io.modelcontextprotocol/protocolVersion"]` is served statelessly under 2026-07-28 (`server/discover` lists the versions); over HTTP it must also send `MCP-Protocol-Version`, `Mcp-Method` and, for `tools/call`, `Mcp-Name`. A request without that `_meta` is served as before and needs no extra header. 2025-03-26 is not offered because it requires JSON-RPC batch support, which the server lacks.
 
 ## Clean-room provenance
 

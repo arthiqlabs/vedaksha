@@ -6,14 +6,24 @@
 //! JSON-RPC 2.0 MCP server dispatcher.
 //!
 //! This module provides the core dispatch logic for the Model Context Protocol
-//! server. It handles `initialize`, `tools/list`, and `tools/call` requests,
-//! delegating computation to the individual tool handlers in [`crate::tools`].
+//! server. It handles `initialize`, `ping`, `server/discover`, `tools/list`
+//! and `tools/call`, delegating computation to the individual tool handlers in
+//! [`crate::tools`].
 //!
-//! Transport (stdio, HTTP+SSE) is outside this module's scope. Callers feed
-//! raw JSON-RPC strings in and receive JSON-RPC strings back.
+//! The server is dual-era (see [`crate::protocol`]): a request carrying
+//! per-request `_meta` is served statelessly under revision 2026-07-28, and
+//! one without is served as the initialize-based revisions expect. Legacy
+//! responses are unchanged byte for byte; only modern ones carry
+//! `resultType`, `ttlMs`, `cacheScope` and the server's identity.
+//!
+//! Transport (stdio, HTTP) is outside this module's scope. Callers feed raw
+//! JSON-RPC strings in and receive JSON-RPC strings back, and an HTTP caller
+//! uses [`McpServer::handle_http`] so the header rules of the Streamable HTTP
+//! transport sit next to the era detection they depend on.
 
 use serde::{Deserialize, Serialize};
 
+use crate::protocol;
 use crate::validation::McpError;
 
 // ── Varga type parsing ────────────────────────────────────────────────────────
@@ -96,6 +106,12 @@ pub const INVALID_REQUEST: i32 = -32600;
 pub const METHOD_NOT_FOUND: i32 = -32601;
 pub const INVALID_PARAMS: i32 = -32602;
 pub const INTERNAL_ERROR: i32 = -32603;
+/// MCP `HeaderMismatch`: the HTTP headers disagree with the request body, or a
+/// header the transport requires is missing.
+pub const HEADER_MISMATCH: i32 = -32020;
+/// MCP `UnsupportedProtocolVersion`: the request names a revision this server
+/// does not serve. Carries `data.supported` and `data.requested`.
+pub const UNSUPPORTED_PROTOCOL_VERSION: i32 = -32022;
 
 // ── MCP server metadata ───────────────────────────────────────────────────────
 
@@ -109,11 +125,33 @@ pub struct ServerInfo {
 
 // ── McpServer ─────────────────────────────────────────────────────────────────
 
+/// The three request headers the Streamable HTTP transport mirrors from the
+/// JSON-RPC body, so an intermediary can route without parsing it.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct HttpHeaders<'a> {
+    /// `MCP-Protocol-Version`.
+    pub protocol_version: Option<&'a str>,
+    /// `Mcp-Method`.
+    pub mcp_method: Option<&'a str>,
+    /// `Mcp-Name`, possibly in the `=?base64?...?=` sentinel format.
+    pub mcp_name: Option<&'a str>,
+}
+
+/// What an HTTP binding sends back for one POST body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HttpReply {
+    /// HTTP status code.
+    pub status: u16,
+    /// The JSON-RPC response, or `None` for a notification, which is answered
+    /// with `202 Accepted` and no body.
+    pub body: Option<String>,
+}
+
 /// The MCP server dispatcher.
 ///
-/// Handles `initialize`, `tools/list`, and `tools/call` methods
-/// per the MCP specification. All computation is stateless — no
-/// fields are required.
+/// Handles `initialize`, `ping`, `server/discover`, `tools/list` and
+/// `tools/call` per the MCP specification. All computation is stateless: no
+/// fields are required, and no method needs an earlier one.
 pub struct McpServer {
     // No state needed — all computation is stateless.
 }
@@ -153,63 +191,188 @@ impl McpServer {
     /// returns a parse error, because a notification has no `id` to answer.
     #[must_use]
     pub fn handle_request(&self, request_json: &str) -> String {
-        // 1. Parse the JSON-RPC request.
-        let request: JsonRpcRequest = match serde_json::from_str(request_json) {
-            Ok(r) => r,
-            Err(e) => {
-                return serde_json::to_string(&JsonRpcResponse {
-                    jsonrpc: "2.0".into(),
-                    id: serde_json::Value::Null,
-                    result: None,
-                    error: Some(JsonRpcError {
-                        code: PARSE_ERROR,
-                        message: format!("Parse error: {e}"),
-                        data: None,
-                    }),
-                })
-                .unwrap_or_default();
-            }
+        let response = match parse_request(request_json) {
+            Ok(request) => self.dispatch(&request).0,
+            Err(error) => parse_error_response(&error),
         };
-
-        // 2. Dispatch to the appropriate handler.
-        let response = match request.method.as_str() {
-            "initialize" => self.handle_initialize(&request),
-            "tools/list" => self.handle_tools_list(&request),
-            "tools/call" => self.handle_tools_call(&request),
-            _ => JsonRpcResponse {
-                jsonrpc: "2.0".into(),
-                id: request.id,
-                result: None,
-                error: Some(JsonRpcError {
-                    code: METHOD_NOT_FOUND,
-                    message: format!("Method not found: {}", request.method),
-                    data: None,
-                }),
-            },
-        };
-
         serde_json::to_string(&response).unwrap_or_default()
+    }
+
+    /// Handle one POST body of the Streamable HTTP transport, applying the
+    /// transport's header rules.
+    ///
+    /// * A notification is accepted with `202` and no body, with no header
+    ///   requirement: the 2026-07-28 revision defines none for notifications.
+    /// * A **modern** request (one carrying the `_meta` protocol version) must
+    ///   carry `MCP-Protocol-Version` and `Mcp-Method`, and `Mcp-Name` for
+    ///   `tools/call`, each equal to its value in the body; otherwise it is
+    ///   refused with `400` and `HeaderMismatch` (`-32020`).
+    /// * A **legacy** request needs no header, because earlier revisions never
+    ///   sent `Mcp-Method`; but an `MCP-Protocol-Version` it does send must
+    ///   name a legacy revision this server serves, or the answer is `400`.
+    /// * The status of the response follows the era rules: `400` for an
+    ///   unsupported version or a malformed modern `_meta`, `404` for a modern
+    ///   request naming an unknown method, `200` for everything else. A tool's
+    ///   own error stays `200`, because a client probing for the modern era
+    ///   takes any `4xx` without a recognised modern error as proof of a
+    ///   legacy server.
+    ///
+    /// Authentication, `Origin` and routing are the binding's job.
+    #[must_use]
+    pub fn handle_http(&self, body: &str, headers: &HttpHeaders<'_>) -> HttpReply {
+        if is_notification(body) {
+            return HttpReply {
+                status: 202,
+                body: None,
+            };
+        }
+        let (response, status) = match parse_request(body) {
+            Ok(request) => match check_http_headers(&request, headers) {
+                Some(error) => (Self::error_with(&request.id, error), 400),
+                None => self.dispatch(&request),
+            },
+            Err(error) => (parse_error_response(&error), 200),
+        };
+        HttpReply {
+            status,
+            body: Some(serde_json::to_string(&response).unwrap_or_default()),
+        }
+    }
+
+    // ── Era detection and dispatch ───────────────────────────────────────────
+
+    /// Route one parsed request, returning the response and the HTTP status a
+    /// binding should send with it.
+    fn dispatch(&self, request: &JsonRpcRequest) -> (JsonRpcResponse, u16) {
+        // `initialize` opens the legacy era whatever else the request carries.
+        if request.method == "initialize" {
+            return (self.handle_initialize(request), 200);
+        }
+        match request.params.as_ref().and_then(protocol::modern_marker) {
+            None => (self.dispatch_legacy(request), 200),
+            Some(version) => self.dispatch_modern(request, version),
+        }
+    }
+
+    /// A request without per-request `_meta`: served as the initialize-based
+    /// revisions expect, with no session required and no field added.
+    fn dispatch_legacy(&self, request: &JsonRpcRequest) -> JsonRpcResponse {
+        match request.method.as_str() {
+            "ping" => Self::result_response(&request.id, serde_json::json!({})),
+            // Defined only for the modern era, but harmless without `_meta`
+            // and the one place a client can read `supportedVersions`.
+            "server/discover" => Self::into_modern(self.handle_discover(request), true),
+            "tools/list" => self.handle_tools_list(request),
+            "tools/call" => self.handle_tools_call(request),
+            _ => Self::method_not_found(request),
+        }
+    }
+
+    /// A request carrying per-request `_meta`: served statelessly under
+    /// revision 2026-07-28. `version` is the `_meta` protocol-version value.
+    ///
+    /// Check order: the version first, because what a request must carry
+    /// depends on the revision it names; then the required capabilities.
+    fn dispatch_modern(
+        &self,
+        request: &JsonRpcRequest,
+        version: &serde_json::Value,
+    ) -> (JsonRpcResponse, u16) {
+        let id = &request.id;
+        let Some(requested) = version.as_str() else {
+            let message = format!(
+                "Invalid params: _meta {} must be a string",
+                protocol::META_PROTOCOL_VERSION
+            );
+            return (Self::error_response(id, INVALID_PARAMS, &message), 400);
+        };
+        if !protocol::MODERN_VERSIONS.contains(&requested) {
+            let error = unsupported_version_error(requested);
+            return (Self::error_with(id, error), 400);
+        }
+        let has_capabilities = request
+            .params
+            .as_ref()
+            .and_then(|p| p.get("_meta"))
+            .and_then(|m| m.get(protocol::META_CLIENT_CAPABILITIES))
+            .is_some_and(serde_json::Value::is_object);
+        if !has_capabilities {
+            let message = format!(
+                "Invalid params: _meta {} is required and must be an object",
+                protocol::META_CLIENT_CAPABILITIES
+            );
+            return (Self::error_response(id, INVALID_PARAMS, &message), 400);
+        }
+        let response = match request.method.as_str() {
+            "server/discover" => Self::into_modern(self.handle_discover(request), true),
+            "tools/list" => Self::into_modern(self.handle_tools_list(request), true),
+            "tools/call" => Self::into_modern(self.handle_tools_call(request), false),
+            // `ping`, `logging/setLevel` and the rest were removed in this
+            // revision, so they are unknown methods here, not legacy ones.
+            _ => return (Self::method_not_found(request), 404),
+        };
+        (response, 200)
+    }
+
+    /// Add what every modern result carries: `resultType` and the server's
+    /// identity in `_meta`, and for a cacheable result `ttlMs` and
+    /// `cacheScope`. An error response passes through unchanged.
+    fn into_modern(mut response: JsonRpcResponse, cacheable: bool) -> JsonRpcResponse {
+        if let Some(serde_json::Value::Object(result)) = response.result.as_mut() {
+            result.insert("resultType".into(), "complete".into());
+            let meta = result
+                .entry("_meta")
+                .or_insert_with(|| serde_json::json!({}));
+            if let Some(meta) = meta.as_object_mut() {
+                meta.insert(protocol::META_SERVER_INFO.into(), server_info());
+            }
+            if cacheable {
+                result.insert("ttlMs".into(), protocol::CACHE_TTL_MS.into());
+                // The tool list is the same for every caller, so any cache
+                // may keep it.
+                result.insert("cacheScope".into(), "public".into());
+            }
+        }
+        response
     }
 
     // ── Method handlers ───────────────────────────────────────────────────────
 
+    /// Open the legacy era. The reply names a legacy revision per
+    /// [`protocol::negotiate_legacy`]: the one requested when it is served,
+    /// never a modern one.
     #[allow(clippy::unused_self)]
     fn handle_initialize(&self, request: &JsonRpcRequest) -> JsonRpcResponse {
-        JsonRpcResponse {
-            jsonrpc: "2.0".into(),
-            id: request.id.clone(),
-            result: Some(serde_json::json!({
-                "protocolVersion": "2024-11-05",
-                "serverInfo": {
-                    "name": "vedaksha-mcp",
-                    "version": env!("CARGO_PKG_VERSION"),
-                },
+        let requested = request
+            .params
+            .as_ref()
+            .and_then(|p| p.get("protocolVersion"))
+            .and_then(serde_json::Value::as_str);
+        Self::result_response(
+            &request.id,
+            serde_json::json!({
+                "protocolVersion": protocol::negotiate_legacy(requested),
+                "serverInfo": server_info(),
                 "capabilities": {
                     "tools": {}
                 }
-            })),
-            error: None,
-        }
+            }),
+        )
+    }
+
+    /// The `server/discover` result, before [`Self::into_modern`] adds the
+    /// fields every modern result carries.
+    #[allow(clippy::unused_self)]
+    fn handle_discover(&self, request: &JsonRpcRequest) -> JsonRpcResponse {
+        Self::result_response(
+            &request.id,
+            serde_json::json!({
+                "supportedVersions": protocol::supported_versions(),
+                "capabilities": {
+                    "tools": {}
+                },
+            }),
+        )
     }
 
     #[allow(clippy::unused_self)]
@@ -219,12 +382,7 @@ impl McpServer {
             .map(crate::tools::ToolDefinition::to_wire)
             .collect();
 
-        JsonRpcResponse {
-            jsonrpc: "2.0".into(),
-            id: request.id.clone(),
-            result: Some(serde_json::json!({ "tools": tools })),
-            error: None,
-        }
+        Self::result_response(&request.id, serde_json::json!({ "tools": tools }))
     }
 
     #[allow(clippy::unused_self)]
@@ -1848,17 +2006,155 @@ impl McpServer {
     // ── Helpers ───────────────────────────────────────────────────────────────
 
     fn error_response(id: &serde_json::Value, code: i32, message: &str) -> JsonRpcResponse {
+        Self::error_with(
+            id,
+            JsonRpcError {
+                code,
+                message: message.into(),
+                data: None,
+            },
+        )
+    }
+
+    fn error_with(id: &serde_json::Value, error: JsonRpcError) -> JsonRpcResponse {
         JsonRpcResponse {
             jsonrpc: "2.0".into(),
             id: id.clone(),
             result: None,
-            error: Some(JsonRpcError {
-                code,
-                message: message.into(),
-                data: None,
-            }),
+            error: Some(error),
         }
     }
+
+    fn result_response(id: &serde_json::Value, result: serde_json::Value) -> JsonRpcResponse {
+        JsonRpcResponse {
+            jsonrpc: "2.0".into(),
+            id: id.clone(),
+            result: Some(result),
+            error: None,
+        }
+    }
+
+    fn method_not_found(request: &JsonRpcRequest) -> JsonRpcResponse {
+        Self::error_response(
+            &request.id,
+            METHOD_NOT_FOUND,
+            &format!("Method not found: {}", request.method),
+        )
+    }
+}
+
+/// The server's identity, as `initialize` and every modern result report it.
+fn server_info() -> serde_json::Value {
+    serde_json::json!({
+        "name": "vedaksha-mcp",
+        "version": env!("CARGO_PKG_VERSION"),
+    })
+}
+
+/// Parse a raw message as a JSON-RPC request. A notification has no `id`, so
+/// it fails here too.
+fn parse_request(request_json: &str) -> Result<JsonRpcRequest, serde_json::Error> {
+    serde_json::from_str(request_json)
+}
+
+/// The response to a message that did not parse. There is no `id` to echo.
+fn parse_error_response(error: &serde_json::Error) -> JsonRpcResponse {
+    JsonRpcResponse {
+        jsonrpc: "2.0".into(),
+        id: serde_json::Value::Null,
+        result: None,
+        error: Some(JsonRpcError {
+            code: PARSE_ERROR,
+            message: format!("Parse error: {error}"),
+            data: None,
+        }),
+    }
+}
+
+/// The `UnsupportedProtocolVersionError` for a request naming `requested`,
+/// listing every revision served.
+fn unsupported_version_error(requested: &str) -> JsonRpcError {
+    JsonRpcError {
+        code: UNSUPPORTED_PROTOCOL_VERSION,
+        message: "Unsupported protocol version".into(),
+        data: Some(serde_json::json!({
+            "supported": protocol::supported_versions(),
+            "requested": requested,
+        })),
+    }
+}
+
+/// `HeaderMismatch` carrying `why`.
+fn header_mismatch(why: &str) -> JsonRpcError {
+    JsonRpcError {
+        code: HEADER_MISMATCH,
+        message: format!("Header mismatch: {why}"),
+        data: None,
+    }
+}
+
+/// Apply the header rules of the Streamable HTTP transport to a parsed
+/// request; `Some(error)` means refuse it with `400`. See
+/// [`McpServer::handle_http`] for the rules.
+fn check_http_headers(request: &JsonRpcRequest, headers: &HttpHeaders<'_>) -> Option<JsonRpcError> {
+    let Some(version) = request.params.as_ref().and_then(protocol::modern_marker) else {
+        // A legacy request. `initialize` lands here and never carries the
+        // header; a later request carries the revision it negotiated.
+        let sent = headers.protocol_version?;
+        return if protocol::LEGACY_VERSIONS.contains(&sent) {
+            None
+        } else if protocol::MODERN_VERSIONS.contains(&sent) {
+            Some(header_mismatch(&format!(
+                "MCP-Protocol-Version '{sent}' names a revision whose requests carry \
+                 _meta {}, and this request does not",
+                protocol::META_PROTOCOL_VERSION
+            )))
+        } else {
+            Some(unsupported_version_error(sent))
+        };
+    };
+
+    let Some(sent) = headers.protocol_version else {
+        return Some(header_mismatch("MCP-Protocol-Version header is required"));
+    };
+    if version.as_str() != Some(sent) {
+        return Some(header_mismatch(&format!(
+            "MCP-Protocol-Version '{sent}' does not match _meta {} in the body",
+            protocol::META_PROTOCOL_VERSION
+        )));
+    }
+    match headers.mcp_method {
+        None => return Some(header_mismatch("Mcp-Method header is required")),
+        Some(sent) if sent != request.method => {
+            return Some(header_mismatch(&format!(
+                "Mcp-Method '{sent}' does not match body method '{}'",
+                request.method
+            )));
+        }
+        Some(_) => {}
+    }
+    if request.method == "tools/call" {
+        let body_name = request
+            .params
+            .as_ref()
+            .and_then(|p| p.get("name"))
+            .and_then(serde_json::Value::as_str);
+        let Some(sent) = headers.mcp_name else {
+            return Some(header_mismatch(
+                "Mcp-Name header is required for tools/call",
+            ));
+        };
+        // The sentinel is decoded before the comparison, as the transport
+        // requires; a payload that does not decode cannot match anything.
+        let decoded = protocol::decode_header_value(sent);
+        if decoded.as_deref() != body_name {
+            return Some(header_mismatch(&format!(
+                "Mcp-Name '{sent}' does not match body name '{}'",
+                body_name.unwrap_or("")
+            )));
+        }
+    }
+    None
 }
 
 impl Default for McpServer {
@@ -1881,14 +2177,17 @@ mod tests {
     // ── initialize ────────────────────────────────────────────────────────────
 
     #[test]
-    fn initialize_returns_correct_protocol_version() {
+    fn initialize_without_a_requested_version_answers_the_latest_legacy_one() {
+        // Not "2024-11-05", which this used to hard-code, and not the modern
+        // revision, which has no `initialize`. Negotiation proper is covered
+        // in `dual_era_tests`.
         let s = server();
         let resp =
             s.handle_request(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#);
         let val: serde_json::Value = serde_json::from_str(&resp).unwrap();
         assert_eq!(
             val["result"]["protocolVersion"].as_str().unwrap(),
-            "2024-11-05"
+            "2025-11-25"
         );
     }
 
@@ -3837,5 +4136,613 @@ mod tests {
         let mut ketu = with_system(brahma_chart(), "Sthira");
         ketu["graha_longitudes"]["ketu"] = 170.0.into();
         assert_eq!(dasha_err(&ketu).error_code, "INVALID_PARAMETER");
+    }
+}
+
+/// The dual-era surface: legacy `initialize` negotiation, modern per-request
+/// `_meta`, `server/discover`, `ping`, and the header rules of the Streamable
+/// HTTP transport.
+#[cfg(test)]
+mod dual_era_tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    const MODERN: &str = "2026-07-28";
+
+    /// Send one request through `handle_request` and parse the response.
+    fn rpc(request: &Value) -> Value {
+        serde_json::from_str(&McpServer::new().handle_request(&request.to_string())).unwrap()
+    }
+
+    /// The `_meta` a 2026-07-28 client attaches to every request.
+    fn meta(version: &str) -> Value {
+        json!({
+            "io.modelcontextprotocol/protocolVersion": version,
+            "io.modelcontextprotocol/clientCapabilities": {},
+        })
+    }
+
+    /// A modern request: `params` with the per-request `_meta` merged in.
+    fn modern(method: &str, mut params: Value) -> Value {
+        params["_meta"] = meta(MODERN);
+        json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+    }
+
+    fn legacy(method: &str, params: Value) -> Value {
+        json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+    }
+
+    fn initialize(requested: &str) -> Value {
+        rpc(&legacy("initialize", json!({"protocolVersion": requested})))
+    }
+
+    /// Send a POST body through `handle_http` with the given headers.
+    fn http(body: &Value, headers: &HttpHeaders<'_>) -> (u16, Value) {
+        let reply = McpServer::new().handle_http(&body.to_string(), headers);
+        let parsed = reply
+            .body
+            .map_or(Value::Null, |b| serde_json::from_str(&b).unwrap());
+        (reply.status, parsed)
+    }
+
+    /// The headers a conforming modern client sends for `method`.
+    fn headers_for<'a>(method: &'a str, name: Option<&'a str>) -> HttpHeaders<'a> {
+        HttpHeaders {
+            protocol_version: Some(MODERN),
+            mcp_method: Some(method),
+            mcp_name: name,
+        }
+    }
+
+    const NATAL_ARGS: &str = r#"{"julian_day":2451545.0,"latitude":28.6,"longitude":77.2}"#;
+
+    fn natal_call(modern_era: bool) -> Value {
+        let params = json!({
+            "name": "compute_natal_chart",
+            "arguments": serde_json::from_str::<Value>(NATAL_ARGS).unwrap(),
+        });
+        if modern_era {
+            modern("tools/call", params)
+        } else {
+            legacy("tools/call", params)
+        }
+    }
+
+    // ── legacy initialize: negotiation ───────────────────────────────────────
+
+    #[test]
+    fn initialize_echoes_every_supported_legacy_version() {
+        for v in protocol::LEGACY_VERSIONS {
+            assert_eq!(initialize(v)["result"]["protocolVersion"], v);
+        }
+    }
+
+    #[test]
+    fn initialize_with_an_unknown_version_falls_back_to_the_latest_legacy_one() {
+        for requested in ["1900-01-01", "2027-01-01", "1.0.0", "garbage", ""] {
+            assert_eq!(
+                initialize(requested)["result"]["protocolVersion"],
+                "2025-11-25",
+                "requested {requested:?}"
+            );
+        }
+        // No version at all, and no params at all.
+        assert_eq!(
+            rpc(&legacy("initialize", json!({})))["result"]["protocolVersion"],
+            "2025-11-25"
+        );
+        assert_eq!(
+            rpc(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize"}))["result"]["protocolVersion"],
+            "2025-11-25"
+        );
+    }
+
+    #[test]
+    fn initialize_never_answers_with_the_modern_revision() {
+        // `initialize` does not exist in 2026-07-28, so an InitializeResult
+        // that named it would contradict itself.
+        assert_eq!(
+            initialize(MODERN)["result"]["protocolVersion"],
+            "2025-11-25"
+        );
+    }
+
+    #[test]
+    fn initialize_for_a_revision_we_omit_negotiates_down_to_one_the_client_knows() {
+        // 2025-03-26 requires batch support, which this server lacks, so it is
+        // not offered; a client asking for it knows 2024-11-05 as well.
+        assert_eq!(
+            initialize("2025-03-26")["result"]["protocolVersion"],
+            "2024-11-05"
+        );
+    }
+
+    #[test]
+    fn initialize_is_legacy_even_when_the_request_carries_modern_meta() {
+        let resp = rpc(&modern(
+            "initialize",
+            json!({"protocolVersion": "2025-06-18"}),
+        ));
+        assert_eq!(resp["result"]["protocolVersion"], "2025-06-18");
+        assert!(resp["result"].get("resultType").is_none());
+    }
+
+    #[test]
+    fn initialize_reports_the_server_and_the_tools_capability() {
+        let result = initialize("2025-11-25")["result"].clone();
+        assert_eq!(result["serverInfo"]["name"], "vedaksha-mcp");
+        assert_eq!(result["serverInfo"]["version"], env!("CARGO_PKG_VERSION"));
+        assert!(result["capabilities"]["tools"].is_object());
+    }
+
+    // ── legacy responses are unchanged ───────────────────────────────────────
+
+    #[test]
+    fn legacy_results_carry_none_of_the_modern_fields() {
+        let results = [
+            initialize("2025-11-25")["result"].clone(),
+            rpc(&legacy("tools/list", json!({})))["result"].clone(),
+            rpc(&natal_call(false))["result"].clone(),
+            rpc(&legacy("ping", json!({})))["result"].clone(),
+        ];
+        for result in results {
+            for key in ["resultType", "ttlMs", "cacheScope", "_meta"] {
+                assert!(result.get(key).is_none(), "{key} leaked into {result}");
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_tools_list_is_exactly_the_tool_array() {
+        let result = rpc(&legacy("tools/list", Value::Null))["result"].clone();
+        let keys: Vec<&String> = result.as_object().unwrap().keys().collect();
+        assert_eq!(keys, ["tools"]);
+    }
+
+    #[test]
+    fn legacy_requests_need_no_initialize_first() {
+        // The Python library, the wasm parity tests and the oracle fixtures
+        // all call `tools/call` cold.
+        let resp = rpc(&natal_call(false));
+        assert!(resp["result"]["content"][0]["text"].is_string(), "{resp}");
+    }
+
+    // ── ping ─────────────────────────────────────────────────────────────────
+
+    #[test]
+    fn ping_answers_an_empty_result() {
+        // Legacy revisions require it: "MUST respond promptly with an empty
+        // response".
+        let resp = rpc(&json!({"jsonrpc": "2.0", "id": "p", "method": "ping"}));
+        assert_eq!(resp["id"], "p");
+        assert_eq!(resp["result"], json!({}));
+    }
+
+    #[test]
+    fn modern_ping_is_an_unknown_method() {
+        // Revision 2026-07-28 removed it.
+        let (status, body) = http(&modern("ping", json!({})), &headers_for("ping", None));
+        assert_eq!(status, 404);
+        assert_eq!(body["error"]["code"], METHOD_NOT_FOUND);
+    }
+
+    // ── modern requests ──────────────────────────────────────────────────────
+
+    #[test]
+    fn modern_tools_list_carries_the_modern_fields() {
+        let result = rpc(&modern("tools/list", json!({})))["result"].clone();
+        assert_eq!(result["resultType"], "complete");
+        assert_eq!(result["ttlMs"], protocol::CACHE_TTL_MS);
+        assert_eq!(result["cacheScope"], "public");
+        let info = &result["_meta"]["io.modelcontextprotocol/serverInfo"];
+        assert_eq!(info["name"], "vedaksha-mcp");
+        assert_eq!(info["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(
+            result["tools"].as_array().unwrap().len(),
+            crate::tools::tool_definitions().len()
+        );
+    }
+
+    #[test]
+    fn tools_list_order_is_deterministic_and_the_registry_order() {
+        let names = |resp: &Value| -> Vec<String> {
+            resp["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t["name"].as_str().unwrap().to_string())
+                .collect()
+        };
+        let first = rpc(&modern("tools/list", json!({})));
+        let second = rpc(&modern("tools/list", json!({})));
+        assert_eq!(first["result"]["tools"], second["result"]["tools"]);
+        let registry: Vec<String> = crate::tools::tool_definitions()
+            .iter()
+            .map(|t| t.name.to_string())
+            .collect();
+        assert_eq!(names(&first), registry);
+        // The legacy list is the same tools in the same order.
+        assert_eq!(names(&rpc(&legacy("tools/list", Value::Null))), registry);
+    }
+
+    #[test]
+    fn server_discover_has_the_documented_shape() {
+        let resp = rpc(&modern("server/discover", json!({})));
+        let result = &resp["result"];
+        assert_eq!(resp["id"], 1);
+        assert_eq!(result["resultType"], "complete");
+        assert_eq!(
+            result["supportedVersions"],
+            json!(["2026-07-28", "2025-11-25", "2025-06-18", "2024-11-05"])
+        );
+        assert!(result["capabilities"]["tools"].is_object());
+        let info = &result["_meta"]["io.modelcontextprotocol/serverInfo"];
+        assert_eq!(info["name"], "vedaksha-mcp");
+        assert_eq!(info["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(result["ttlMs"], protocol::CACHE_TTL_MS);
+        assert_eq!(result["cacheScope"], "public");
+        // Not an initialize result.
+        assert!(result.get("protocolVersion").is_none());
+    }
+
+    #[test]
+    fn server_discover_lists_exactly_the_versions_negotiation_and_errors_use() {
+        let listed =
+            rpc(&modern("server/discover", json!({})))["result"]["supportedVersions"].clone();
+        let refused = rpc(&modern_with_version("server/discover", "1900-01-01"))["error"]["data"]
+            ["supported"]
+            .clone();
+        assert_eq!(listed, refused);
+    }
+
+    #[test]
+    fn server_discover_is_answered_without_meta_too() {
+        // How a client reads `supportedVersions` before it knows any version.
+        let result = rpc(&legacy("server/discover", json!({})))["result"].clone();
+        assert_eq!(result["resultType"], "complete");
+        assert!(result["supportedVersions"].is_array());
+    }
+
+    /// A modern-shaped request naming `version`.
+    fn modern_with_version(method: &str, version: &str) -> Value {
+        json!({
+            "jsonrpc": "2.0", "id": 1, "method": method,
+            "params": {"_meta": meta(version)},
+        })
+    }
+
+    #[test]
+    fn a_supported_modern_version_is_served() {
+        let resp = rpc(&modern_with_version("tools/list", MODERN));
+        assert!(resp["result"]["tools"].is_array(), "{resp}");
+    }
+
+    #[test]
+    fn an_unsupported_modern_version_is_error_32022_listing_what_is_served() {
+        // A future revision, an unknown one, and a legacy one: a legacy
+        // revision never carries per-request `_meta`.
+        for requested in ["2027-01-01", "1900-01-01", "2025-11-25"] {
+            let resp = rpc(&modern_with_version("tools/list", requested));
+            assert!(resp.get("result").is_none(), "{resp}");
+            assert_eq!(resp["id"], 1);
+            assert_eq!(resp["error"]["code"], UNSUPPORTED_PROTOCOL_VERSION);
+            assert_eq!(resp["error"]["code"], -32022);
+            assert_eq!(resp["error"]["message"], "Unsupported protocol version");
+            assert_eq!(
+                resp["error"]["data"]["supported"],
+                json!(["2026-07-28", "2025-11-25", "2025-06-18", "2024-11-05"])
+            );
+            assert_eq!(resp["error"]["data"]["requested"], requested);
+        }
+    }
+
+    #[test]
+    fn the_version_is_checked_before_the_capabilities() {
+        // What a request must carry depends on the revision it names, so a
+        // request naming an unknown one is refused for that, not for lacking
+        // fields that revision might not require.
+        let resp = rpc(&json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/list",
+            "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": "1900-01-01"}},
+        }));
+        assert_eq!(resp["error"]["code"], -32022);
+    }
+
+    #[test]
+    fn a_modern_request_without_client_capabilities_is_invalid_params() {
+        for caps in [None, Some(json!("not an object")), Some(json!(null))] {
+            let mut meta = json!({"io.modelcontextprotocol/protocolVersion": MODERN});
+            if let Some(caps) = caps {
+                meta["io.modelcontextprotocol/clientCapabilities"] = caps;
+            }
+            let resp = rpc(&json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/list",
+                "params": {"_meta": meta},
+            }));
+            assert_eq!(resp["error"]["code"], INVALID_PARAMS, "{resp}");
+            assert!(
+                resp["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("clientCapabilities")
+            );
+        }
+    }
+
+    #[test]
+    fn a_non_string_meta_version_is_invalid_params() {
+        let resp = rpc(&json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/list",
+            "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": 20260728}},
+        }));
+        assert_eq!(resp["error"]["code"], INVALID_PARAMS, "{resp}");
+    }
+
+    #[test]
+    fn a_modern_tool_call_is_the_legacy_call_plus_the_modern_fields() {
+        let legacy_result = rpc(&natal_call(false))["result"].clone();
+        let modern_result = rpc(&natal_call(true))["result"].clone();
+        assert_eq!(modern_result["resultType"], "complete");
+        assert_eq!(
+            modern_result["_meta"]["io.modelcontextprotocol/serverInfo"]["name"],
+            "vedaksha-mcp"
+        );
+        // A call result is not cacheable.
+        assert!(modern_result.get("ttlMs").is_none());
+        assert!(modern_result.get("cacheScope").is_none());
+        // The computed content is identical, text and structure.
+        assert_eq!(modern_result["content"], legacy_result["content"]);
+        assert_eq!(
+            modern_result.get("structuredContent"),
+            legacy_result.get("structuredContent")
+        );
+    }
+
+    #[test]
+    fn tool_errors_keep_their_code_in_the_modern_era() {
+        let resp = rpc(&modern(
+            "tools/call",
+            json!({"name": "no_such_tool", "arguments": {}}),
+        ));
+        assert_eq!(resp["error"]["code"], INVALID_PARAMS);
+    }
+
+    // ── Streamable HTTP: handle_http ─────────────────────────────────────────
+
+    #[test]
+    fn a_fully_headered_modern_request_is_200() {
+        let (status, body) = http(
+            &modern("tools/list", json!({})),
+            &headers_for("tools/list", None),
+        );
+        assert_eq!(status, 200);
+        assert_eq!(body["result"]["resultType"], "complete");
+    }
+
+    #[test]
+    fn a_notification_is_202_with_no_body_and_needs_no_header() {
+        let reply = McpServer::new().handle_http(
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+            &HttpHeaders::default(),
+        );
+        assert_eq!(
+            reply,
+            HttpReply {
+                status: 202,
+                body: None
+            }
+        );
+    }
+
+    #[test]
+    fn a_modern_request_without_the_protocol_version_header_is_400_header_mismatch() {
+        let headers = HttpHeaders {
+            protocol_version: None,
+            ..headers_for("tools/list", None)
+        };
+        let (status, body) = http(&modern("tools/list", json!({})), &headers);
+        assert_eq!(status, 400);
+        assert_eq!(body["error"]["code"], HEADER_MISMATCH);
+        assert_eq!(body["error"]["code"], -32020);
+        assert!(
+            body["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("MCP-Protocol-Version")
+        );
+        // The refusal answers the request, so it carries its id.
+        assert_eq!(body["id"], 1);
+    }
+
+    #[test]
+    fn a_modern_request_whose_protocol_version_header_disagrees_is_400_header_mismatch() {
+        let headers = HttpHeaders {
+            protocol_version: Some("2025-11-25"),
+            ..headers_for("tools/list", None)
+        };
+        let (status, body) = http(&modern("tools/list", json!({})), &headers);
+        assert_eq!(status, 400);
+        assert_eq!(body["error"]["code"], -32020);
+    }
+
+    #[test]
+    fn a_modern_request_without_mcp_method_is_400_header_mismatch() {
+        let headers = HttpHeaders {
+            mcp_method: None,
+            ..headers_for("tools/list", None)
+        };
+        let (status, body) = http(&modern("tools/list", json!({})), &headers);
+        assert_eq!(status, 400);
+        assert_eq!(body["error"]["code"], -32020);
+        assert!(
+            body["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("Mcp-Method")
+        );
+    }
+
+    #[test]
+    fn a_modern_request_whose_mcp_method_disagrees_is_400_header_mismatch() {
+        let (status, body) = http(
+            &modern("tools/list", json!({})),
+            &headers_for("tools/call", None),
+        );
+        assert_eq!(status, 400);
+        assert_eq!(body["error"]["code"], -32020);
+    }
+
+    #[test]
+    fn a_modern_tool_call_needs_a_matching_mcp_name() {
+        let call = natal_call(true);
+        let ok = |name: Option<&str>| http(&call, &headers_for("tools/call", name)).0;
+        assert_eq!(ok(Some("compute_natal_chart")), 200);
+        assert_eq!(ok(None), 400);
+        assert_eq!(ok(Some("compute_dasha")), 400);
+        let (_, body) = http(&call, &headers_for("tools/call", Some("compute_dasha")));
+        assert_eq!(body["error"]["code"], -32020);
+    }
+
+    #[test]
+    fn mcp_name_is_decoded_from_the_base64_sentinel_before_it_is_compared() {
+        let call = natal_call(true);
+        // base64("compute_natal_chart") and base64("compute_dasha").
+        let encoded = "=?base64?Y29tcHV0ZV9uYXRhbF9jaGFydA==?=";
+        let other = "=?base64?Y29tcHV0ZV9kYXNoYQ==?=";
+        assert_eq!(
+            http(&call, &headers_for("tools/call", Some(encoded))).0,
+            200
+        );
+        assert_eq!(http(&call, &headers_for("tools/call", Some(other))).0, 400);
+        assert_eq!(
+            http(&call, &headers_for("tools/call", Some("=?base64?***?="))).0,
+            400
+        );
+    }
+
+    #[test]
+    fn mcp_name_is_not_required_for_other_methods() {
+        let (status, _) = http(
+            &modern("tools/list", json!({})),
+            &headers_for("tools/list", None),
+        );
+        assert_eq!(status, 200);
+    }
+
+    #[test]
+    fn a_legacy_request_needs_no_header_at_all() {
+        // The client that POSTs initialize and then tools/call and has never
+        // heard of `Mcp-Method`.
+        let none = HttpHeaders::default();
+        let (status, body) = http(
+            &legacy("initialize", json!({"protocolVersion": "2025-06-18"})),
+            &none,
+        );
+        assert_eq!(status, 200);
+        assert_eq!(body["result"]["protocolVersion"], "2025-06-18");
+        assert_eq!(http(&natal_call(false), &none).0, 200);
+        assert_eq!(http(&legacy("tools/list", Value::Null), &none).0, 200);
+    }
+
+    #[test]
+    fn a_legacy_request_ignores_the_modern_only_headers() {
+        let headers = HttpHeaders {
+            protocol_version: Some("2025-11-25"),
+            mcp_method: Some("something/else"),
+            mcp_name: Some("whatever"),
+        };
+        assert_eq!(http(&natal_call(false), &headers).0, 200);
+    }
+
+    #[test]
+    fn a_legacy_request_naming_an_unsupported_version_in_the_header_is_400() {
+        // 2025-11-25: "MUST respond with 400 Bad Request" for an invalid or
+        // unsupported MCP-Protocol-Version.
+        for sent in ["1900-01-01", "2025-03-26", "garbage"] {
+            let headers = HttpHeaders {
+                protocol_version: Some(sent),
+                ..HttpHeaders::default()
+            };
+            let (status, body) = http(&legacy("tools/list", Value::Null), &headers);
+            assert_eq!(status, 400, "{sent}");
+            assert_eq!(body["error"]["code"], -32022);
+            assert_eq!(body["error"]["data"]["requested"], sent);
+        }
+    }
+
+    #[test]
+    fn a_request_whose_header_says_modern_but_whose_body_has_no_meta_is_400_header_mismatch() {
+        let headers = HttpHeaders {
+            protocol_version: Some(MODERN),
+            ..HttpHeaders::default()
+        };
+        let (status, body) = http(&legacy("tools/list", Value::Null), &headers);
+        assert_eq!(status, 400);
+        assert_eq!(body["error"]["code"], -32020);
+    }
+
+    #[test]
+    fn a_modern_request_naming_an_unsupported_version_is_400_and_32022() {
+        let headers = HttpHeaders {
+            protocol_version: Some("1900-01-01"),
+            mcp_method: Some("tools/list"),
+            mcp_name: None,
+        };
+        let (status, body) = http(&modern_with_version("tools/list", "1900-01-01"), &headers);
+        assert_eq!(status, 400);
+        assert_eq!(body["error"]["code"], -32022);
+        assert_eq!(body["error"]["data"]["requested"], "1900-01-01");
+    }
+
+    #[test]
+    fn a_malformed_modern_meta_is_400() {
+        let body = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/list",
+            "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": MODERN}},
+        });
+        let (status, reply) = http(&body, &headers_for("tools/list", None));
+        assert_eq!(status, 400);
+        assert_eq!(reply["error"]["code"], INVALID_PARAMS);
+    }
+
+    #[test]
+    fn a_modern_unknown_method_is_404_and_a_tool_error_stays_200() {
+        let (status, body) = http(&modern("no/such", json!({})), &headers_for("no/such", None));
+        assert_eq!(status, 404);
+        assert_eq!(body["error"]["code"], METHOD_NOT_FOUND);
+        // A dual-era client probing with a call whose arguments are wrong
+        // must still see a recognised modern response, not a 4xx it would
+        // read as a legacy server.
+        let bad_args = modern(
+            "tools/call",
+            json!({"name": "compute_natal_chart", "arguments": {}}),
+        );
+        let (status, body) = http(
+            &bad_args,
+            &headers_for("tools/call", Some("compute_natal_chart")),
+        );
+        assert_eq!(status, 200);
+        assert_eq!(body["error"]["code"], INVALID_PARAMS);
+        let unknown_tool = modern("tools/call", json!({"name": "nope", "arguments": {}}));
+        assert_eq!(
+            http(&unknown_tool, &headers_for("tools/call", Some("nope"))).0,
+            200
+        );
+    }
+
+    #[test]
+    fn a_legacy_unknown_method_is_a_200_json_rpc_error() {
+        // Unchanged from before: only the modern era maps it to 404.
+        let (status, body) = http(&legacy("no/such", Value::Null), &HttpHeaders::default());
+        assert_eq!(status, 200);
+        assert_eq!(body["error"]["code"], METHOD_NOT_FOUND);
+    }
+
+    #[test]
+    fn unparseable_http_bodies_keep_answering_a_parse_error() {
+        let reply = McpServer::new().handle_http("this is not json", &HttpHeaders::default());
+        let body: Value = serde_json::from_str(&reply.body.unwrap()).unwrap();
+        assert_eq!(body["error"]["code"], PARSE_ERROR);
+        assert_eq!(body["id"], Value::Null);
     }
 }
