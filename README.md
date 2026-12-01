@@ -23,7 +23,7 @@
 | Platform | Install | Notes |
 |----------|---------|-------|
 | Rust | `cargo add vedaksha` | full pipeline |
-| Python | `pip install vedaksha` | engine via WebAssembly, `py3-none-any`, Python ≥ 3.9 — no Rust toolchain |
+| Python | `pip install vedaksha` | engine via WebAssembly, `py3-none-any`, Python ≥ 3.11 — no Rust toolchain |
 | WASM | `npm install vedaksha-wasm` | browser & edge, no data files |
 | MCP | `cargo install vedaksha-mcp` | stdio + HTTP (bearer auth) |
 | Docker | `docker run -e VEDAKSHA_MCP_TOKEN=… -p 3100:3100 ghcr.io/arthiqlabs/vedaksha-mcp` | multi-arch (amd64 + arm64) |

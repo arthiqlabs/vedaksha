@@ -33,11 +33,11 @@ jobs:
     name: Test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Unit + integration tests + doctests
         # Debug mode — one build artifact set.
         #
@@ -143,11 +143,11 @@ jobs:
     name: WASM Build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Check WASM (npm binding + Python-host shim)
         run: |
           cargo check -p vedaksha-wasm --target wasm32-unknown-unknown --locked
@@ -159,17 +159,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python: ["3.9", "3.10", "3.11", "3.12", "3.13"]
+        python: ["3.11", "3.12", "3.13", "3.14", "3.15"]
     defaults:
       run:
         working-directory: bindings/python
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-python@v5
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
       - name: Build the wasm blob from engine source
@@ -188,9 +188,9 @@ jobs:
     name: no_std Check
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Check vedaksha-math no_std
         # vedaksha-math is the ONLY crate in this workspace that is genuinely
         # no_std, which is why this job names it rather than the workspace.
@@ -210,7 +210,7 @@ jobs:
     name: Release publish order
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # cargo publish resolves each dependency against crates.io, not the path.
       # A crate published before something it depends on kills the release
       # HALFWAY -- and crates.io publishes cannot be withdrawn. v5.0.1 shipped
@@ -251,7 +251,7 @@ jobs:
     name: Derivation-spec hygiene
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           # check_spec_hygiene.py derives its patterns by reading the baseline
           # tag out of git history, so a shallow clone would leave it with zero
@@ -281,14 +281,14 @@ jobs:
     name: MSRV (rust-version in workspace.package)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # Pinned deliberately to the declared MSRV, NOT to `stable`. Every other
       # job here resolves stable and then defers to rust-toolchain.toml (1.100.1),
       # so before this job the only mechanical check that the declared MSRV
       # still held was the release Docker image building on rust:1.89-slim —
       # i.e. the claim was verified at tag time, or not at all.
       - uses: dtolnay/rust-toolchain@1.89
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Check at the declared MSRV
         # RUSTUP_TOOLCHAIN overrides rust-toolchain.toml, which would otherwise
         # pull 1.100.1 back in and make this job a no-op that always passed.

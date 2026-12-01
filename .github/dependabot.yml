@@ -1,0 +1,14 @@
+# Third-party actions are pinned to full commit SHAs (a tag can be moved; a
+# SHA cannot), which means nothing updates them unless something proposes the
+# bump. This is that something. Grouped into one monthly PR so it stays
+# reviewable. Cargo and pip are left to the release-time `cargo update` and
+# floor review, where the bit digest and MSRV checks run alongside them.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]

@@ -1,7 +1,11 @@
 # Multi-arch build. `docker buildx build --platform linux/amd64,linux/arm64 .`
 # builds each platform in its target-arch container, so TARGETARCH selects the
 # right codegen below.
-FROM rust:1.89-slim AS builder
+# Both stages name the Debian release. `rust:1.89-slim` moved to trixie
+# (Debian 13) while the runtime stayed on bookworm (Debian 12), so the binary
+# was linked against a newer glibc than the image it ran in. Naming the release
+# in both tags keeps them from drifting apart again.
+FROM rust:1.89-slim-trixie AS builder
 
 # Populated by buildx: "amd64", "arm64", …
 ARG TARGETARCH
@@ -19,7 +23,7 @@ RUN case "$TARGETARCH" in \
     esac; \
     cargo build --release --locked -p vedaksha-mcp
 
-FROM debian:bookworm-slim
+FROM debian:trixie-slim
 
 # Ownership proof for the official MCP Registry. It refuses to list an OCI
 # package unless the image itself carries this label matching server.json's

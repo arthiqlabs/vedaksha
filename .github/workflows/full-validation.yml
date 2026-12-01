@@ -64,11 +64,11 @@ jobs:
     # Revisit if a green run ever exceeds ~35 min.
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Build (release)
         run: cargo build --workspace --release --locked
       # The SpkReader-backed tests need the 32 MB DE440s kernel, which is
@@ -123,8 +123,8 @@ jobs:
     # fetch short by 5h40m.
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.x'
       # THESE STEPS DO NOT CHANGE WHAT SHIPS.

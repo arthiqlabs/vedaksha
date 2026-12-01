@@ -15,7 +15,7 @@ WebAssembly and runs it via [`wasmtime`](https://pypi.org/project/wasmtime/). Ev
 returns is the Rust engine's own, checked bit-for-bit against the native build on a committed
 conformance fixture that CI regenerates on every push, including the JPL ephemeris tier. Because the engine is a single architecture-independent
 `.wasm` blob, one `py3-none-any` wheel works on every OS and CPU `wasmtime` supports (Linux
-glibc/musl, macOS, Windows, Android — x86-64 and arm64), on any Python ≥ 3.9.
+glibc/musl, macOS, Windows, Android — x86-64 and arm64), on any Python ≥ 3.11.
 
 ## Install
 
