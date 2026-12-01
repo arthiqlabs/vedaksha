@@ -9,7 +9,7 @@ abstract: >-
   fixture at 0.096 arcsecond mean residual over 1900 to 2025.
 type: software
 version: 11.0.0
-date-released: "2026-11-01"
+date-released: "2026-12-01"
 url: "https://vedaksha.net"
 repository-code: "https://github.com/arthiqlabs/vedaksha"
 license: BUSL-1.1
