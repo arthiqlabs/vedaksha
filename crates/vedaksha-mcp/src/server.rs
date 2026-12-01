@@ -403,6 +403,14 @@ impl McpServer {
         Self::result_response(&request.id, serde_json::json!({ "tools": tools }))
     }
 
+    /// `tools/call`, with the two error mechanisms the tools page defines.
+    ///
+    /// *Protocol errors*, JSON-RPC errors with `-32602`: a call with no
+    /// `params`, an unknown tool, and `arguments` that is not an object.
+    /// *Tool execution errors*, a result with `isError: true` whose text is the
+    /// [`McpError`] as JSON: every refusal by a tool that exists, whether its
+    /// input failed validation or its computation could not be done. The text
+    /// of a success is its structured content, see below.
     #[allow(clippy::unused_self)]
     fn handle_tools_call(&self, request: &JsonRpcRequest) -> JsonRpcResponse {
         let Some(params) = &request.params else {
@@ -411,10 +419,21 @@ impl McpServer {
 
         let tool_name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
 
-        let arguments = params
-            .get("arguments")
-            .cloned()
-            .unwrap_or(serde_json::Value::Object(serde_json::Map::new()));
+        // `arguments`, when present, is an object: a request that says
+        // otherwise fails the CallToolRequest schema, which the tools page
+        // lists among the protocol errors ("Malformed requests"). What the
+        // arguments must contain is the tool's own validation, below.
+        let arguments = match params.get("arguments") {
+            None => serde_json::Value::Object(serde_json::Map::new()),
+            Some(object @ serde_json::Value::Object(_)) => object.clone(),
+            Some(_) => {
+                return Self::error_response(
+                    &request.id,
+                    INVALID_PARAMS,
+                    "Invalid params: arguments must be an object",
+                );
+            }
+        };
 
         // Dispatch to the tool handler.
         let result = match tool_name {
@@ -435,10 +454,15 @@ impl McpServer {
             "compute_bhavas" => Self::call_compute_bhavas(&arguments),
             "compute_synastry" => Self::call_compute_synastry(&arguments),
             "compute_composite" => Self::call_compute_composite(&arguments),
-            _ => Err(McpError::invalid_parameter(
-                "name",
-                &format!("Unknown tool: {tool_name}"),
-            )),
+            // An unknown tool is a protocol error: "Unknown tools" are the
+            // first of the cases the tools page lists, with -32602 as its
+            // example.
+            _ => {
+                return Self::protocol_error(
+                    &request.id,
+                    McpError::invalid_parameter("name", &format!("Unknown tool: {tool_name}")),
+                );
+            }
         };
 
         match result {
@@ -479,20 +503,42 @@ impl McpServer {
                     error: None,
                 }
             }
-            Err(mcp_err) => JsonRpcResponse {
-                jsonrpc: "2.0".into(),
-                id: request.id.clone(),
-                result: None,
-                error: Some(JsonRpcError {
-                    code: INVALID_PARAMS,
-                    message: mcp_err.message,
-                    data: Some(serde_json::json!({
-                        "error_code": mcp_err.error_code,
-                        "suggested_action": mcp_err.suggested_action
-                    })),
+            // A tool that ran and refused is a tool execution error, reported
+            // in the result with `isError: true`. The tools page lists "Input
+            // validation errors (e.g., date in wrong format, value out of
+            // range)" there, and says such errors "contain actionable feedback
+            // that language models can use to self-correct and retry with
+            // adjusted parameters". The text is the error as JSON, so the
+            // machine-readable code and the suggested action reach the caller.
+            // No `structuredContent`: it would have to conform to the tool's
+            // `outputSchema`, and an error does not.
+            Err(mcp_err) => Self::result_response(
+                &request.id,
+                serde_json::json!({
+                    "content": [{
+                        "type": "text",
+                        "text": serde_json::to_string(&mcp_err).unwrap_or_default()
+                    }],
+                    "isError": true
                 }),
-            },
+            ),
         }
+    }
+
+    /// A protocol error for a tool call that names no tool: JSON-RPC
+    /// `-32602`, carrying the tool-level error in `data`.
+    fn protocol_error(id: &serde_json::Value, error: McpError) -> JsonRpcResponse {
+        Self::error_with(
+            id,
+            JsonRpcError {
+                code: INVALID_PARAMS,
+                message: error.message,
+                data: Some(serde_json::json!({
+                    "error_code": error.error_code,
+                    "suggested_action": error.suggested_action
+                })),
+            },
+        )
     }
 
     // ── Tool implementations ──────────────────────────────────────────────────
@@ -2224,6 +2270,22 @@ mod tests {
         McpServer::new()
     }
 
+    /// The tool-level error a `tools/call` answer reports. Asserts the answer
+    /// is a result with `isError: true` and no JSON-RPC error and no
+    /// `structuredContent`, then returns the error the text carries
+    /// (`error_code`, `message`, `suggested_action`).
+    fn tool_error(response: &serde_json::Value) -> serde_json::Value {
+        assert!(
+            response.get("error").is_none(),
+            "a protocol error, not a tool error: {response}"
+        );
+        assert_eq!(response["result"]["isError"], true, "{response}");
+        assert!(response["result"].get("structuredContent").is_none());
+        let content = response["result"]["content"].as_array().unwrap();
+        assert_eq!(content.len(), 1, "{response}");
+        serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap()
+    }
+
     // ── initialize ────────────────────────────────────────────────────────────
 
     #[test]
@@ -2500,9 +2562,9 @@ mod tests {
             }}"#,
         );
         let val: serde_json::Value = serde_json::from_str(&resp).unwrap();
-        assert!(val["error"].is_object());
+        assert_eq!(val["result"]["isError"], true);
         assert_eq!(
-            val["error"]["data"]["error_code"].as_str().unwrap(),
+            tool_error(&val)["error_code"].as_str().unwrap(),
             "DATE_OUT_OF_RANGE"
         );
     }
@@ -2794,9 +2856,12 @@ mod tests {
             }}"#,
         );
         let val: serde_json::Value = serde_json::from_str(&resp).unwrap();
-        assert!(val["error"].is_object(), "expected error, got: {val}");
         assert_eq!(
-            val["error"]["data"]["error_code"].as_str().unwrap(),
+            val["result"]["isError"], true,
+            "expected a tool error, got: {val}"
+        );
+        assert_eq!(
+            tool_error(&val)["error_code"].as_str().unwrap(),
             "INVALID_PARAMETER"
         );
     }
@@ -2811,9 +2876,12 @@ mod tests {
             }}"#,
         );
         let val: serde_json::Value = serde_json::from_str(&resp).unwrap();
-        assert!(val["error"].is_object(), "expected error, got: {val}");
         assert_eq!(
-            val["error"]["data"]["error_code"].as_str().unwrap(),
+            val["result"]["isError"], true,
+            "expected a tool error, got: {val}"
+        );
+        assert_eq!(
+            tool_error(&val)["error_code"].as_str().unwrap(),
             "INVALID_PARAMETER"
         );
     }
@@ -2828,9 +2896,9 @@ mod tests {
             }}"#,
         );
         let val: serde_json::Value = serde_json::from_str(&resp).unwrap();
-        assert!(val["error"].is_object());
+        assert_eq!(val["result"]["isError"], true);
         assert_eq!(
-            val["error"]["data"]["error_code"].as_str().unwrap(),
+            tool_error(&val)["error_code"].as_str().unwrap(),
             "INVALID_PARAMETER"
         );
     }
@@ -2956,11 +3024,11 @@ mod tests {
         let val: serde_json::Value =
             serde_json::from_str(&s.handle_request(&serde_json::to_string(&req).unwrap())).unwrap();
         assert_eq!(
-            val["error"]["data"]["error_code"].as_str().unwrap(),
+            tool_error(&val)["error_code"].as_str().unwrap(),
             "INVALID_PARAMETER"
         );
         assert!(
-            val["error"]["message"]
+            tool_error(&val)["message"]
                 .as_str()
                 .unwrap()
                 .contains("latitude"),
@@ -3060,12 +3128,12 @@ mod tests {
             }}"#,
         );
         let val: serde_json::Value = serde_json::from_str(&resp).unwrap();
-        assert!(
-            val["error"].is_object(),
-            "expected an error for oversized range"
+        assert_eq!(
+            val["result"]["isError"], true,
+            "expected a tool error for oversized range"
         );
         assert_eq!(
-            val["error"]["data"]["error_code"].as_str().unwrap(),
+            tool_error(&val)["error_code"].as_str().unwrap(),
             "SEARCH_RANGE_TOO_LARGE"
         );
     }
@@ -3141,12 +3209,12 @@ mod tests {
             }}"#,
         );
         let val: serde_json::Value = serde_json::from_str(&resp).unwrap();
-        assert!(
-            val["error"].is_object(),
-            "expected an error for invalid latitude"
+        assert_eq!(
+            val["result"]["isError"], true,
+            "expected a tool error for invalid latitude"
         );
         assert_eq!(
-            val["error"]["data"]["error_code"].as_str().unwrap(),
+            tool_error(&val)["error_code"].as_str().unwrap(),
             "INVALID_LATITUDE"
         );
     }
@@ -3787,7 +3855,8 @@ mod tests {
         let response: serde_json::Value =
             serde_json::from_str(&server.handle_request(&request.to_string())).unwrap();
         assert_eq!(
-            response["error"]["data"]["error_code"], "INVALID_PARAMETER",
+            tool_error(&response)["error_code"],
+            "INVALID_PARAMETER",
             "{response}"
         );
         // A sidereal system on the same moment is still served.
@@ -4931,11 +5000,155 @@ mod dual_era_tests {
             &headers_for("tools/call", Some("compute_natal_chart")),
         );
         assert_eq!(status, 200);
-        assert_eq!(body["error"]["code"], INVALID_PARAMS);
+        // Wrong arguments are a tool execution error: a result, not a
+        // JSON-RPC error.
+        assert!(body.get("error").is_none(), "{body}");
+        assert_eq!(body["result"]["isError"], true);
         let unknown_tool = modern("tools/call", json!({"name": "nope", "arguments": {}}));
-        assert_eq!(
-            http(&unknown_tool, &headers_for("tools/call", Some("nope"))).0,
-            200
+        let (status, body) = http(&unknown_tool, &headers_for("tools/call", Some("nope")));
+        assert_eq!(status, 200);
+        assert_eq!(body["error"]["code"], INVALID_PARAMS);
+    }
+
+    // ── tool execution errors and protocol errors ────────────────────────────
+
+    /// Calls that reach a tool and are refused, with the code the refusal
+    /// carries: a date outside the range, a latitude off the globe, an unknown
+    /// dasha system, and arguments that omit what the tool requires.
+    fn refused_calls() -> Vec<(Value, &'static str)> {
+        vec![
+            (
+                json!({"name": "compute_natal_chart", "arguments":
+                    {"julian_day": 1.0, "latitude": 28.6, "longitude": 77.2}}),
+                "DATE_OUT_OF_RANGE",
+            ),
+            (
+                json!({"name": "compute_natal_chart", "arguments":
+                    {"julian_day": 2451545.0, "latitude": 95.0, "longitude": 77.2}}),
+                "INVALID_LATITUDE",
+            ),
+            (
+                json!({"name": "compute_dasha", "arguments":
+                    {"system": "Bogus", "moon_longitude": 45.0, "birth_jd": 2451545.0}}),
+                "INVALID_PARAMETER",
+            ),
+            (
+                json!({"name": "compute_natal_chart", "arguments": {}}),
+                "INVALID_PARAMETER",
+            ),
+            (json!({"name": "compute_natal_chart"}), "INVALID_PARAMETER"),
+        ]
+    }
+
+    /// The tools page lists "Input validation errors (e.g., date in wrong
+    /// format, value out of range)" under Tool Execution Errors, "reported in
+    /// tool results with `isError: true`", and says they "contain actionable
+    /// feedback that language models can use to self-correct". Every era
+    /// answers so: the dispatcher holds no session, so it cannot tell the
+    /// legacy revisions apart on stdio, and none of them says otherwise.
+    #[test]
+    fn invalid_arguments_are_a_tool_execution_error_in_every_era() {
+        for (params, code) in refused_calls() {
+            let name = params["name"].as_str().unwrap();
+            let requests = [
+                legacy("tools/call", params.clone()),
+                modern("tools/call", params.clone()),
+                {
+                    // A modern-form request naming a legacy revision.
+                    let mut r = legacy("tools/call", params.clone());
+                    r["params"]["_meta"] = meta("2025-11-25");
+                    r
+                },
+            ];
+            for request in requests {
+                let resp = rpc(&request);
+                assert!(resp.get("error").is_none(), "{name}: {resp}");
+                let result = &resp["result"];
+                assert_eq!(result["isError"], true, "{name}: {resp}");
+                assert!(result.get("structuredContent").is_none(), "{name}");
+                let content = result["content"].as_array().unwrap();
+                assert_eq!(content.len(), 1, "{name}");
+                assert_eq!(content[0]["type"], "text");
+                // The text is the error, as JSON, so a caller can read the
+                // code and a model can read the message and the hint.
+                let error: Value = serde_json::from_str(content[0]["text"].as_str().unwrap())
+                    .unwrap_or_else(|e| panic!("{name}: the text is not JSON: {e}"));
+                assert_eq!(error["error_code"], code, "{name}: {error}");
+                assert!(!error["message"].as_str().unwrap().is_empty(), "{name}");
+                assert!(error.get("suggested_action").is_some(), "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_tool_execution_error_is_http_200_with_no_modern_status_change() {
+        for (params, _) in refused_calls() {
+            let name = params["name"].as_str().unwrap().to_string();
+            let (status, body) = http(
+                &modern("tools/call", params.clone()),
+                &headers_for("tools/call", Some(&name)),
+            );
+            assert_eq!(status, 200, "{name}: {body}");
+            assert_eq!(body["result"]["isError"], true, "{name}");
+            // Only the modern era adds its fields; an error result is still a
+            // result.
+            assert_eq!(body["result"]["resultType"], "complete", "{name}");
+        }
+    }
+
+    #[test]
+    fn a_successful_call_is_not_marked_as_an_error() {
+        for request in [natal_call(false), natal_call(true)] {
+            let result = &rpc(&request)["result"];
+            assert!(
+                result.get("isError").is_none_or(|e| e == &json!(false)),
+                "{result}"
+            );
+            assert!(result["structuredContent"].is_object());
+        }
+    }
+
+    /// What stays a protocol error: "Unknown tools", "Malformed requests
+    /// (requests that fail to satisfy CallToolRequest schema)" and server
+    /// errors, as JSON-RPC errors with `-32602` for the first two.
+    #[test]
+    fn an_unknown_tool_and_a_malformed_call_are_still_protocol_errors() {
+        let malformed = [
+            // Unknown tool, and a call that names none.
+            json!({"name": "no_such_tool", "arguments": {}}),
+            json!({"arguments": {}}),
+            json!({"name": 7, "arguments": {}}),
+            // `arguments`, when present, is an object.
+            json!({"name": "compute_natal_chart", "arguments": "julian_day=1"}),
+            json!({"name": "compute_natal_chart", "arguments": [1, 2]}),
+            json!({"name": "compute_natal_chart", "arguments": 7}),
+            json!({"name": "compute_natal_chart", "arguments": null}),
+            json!({"name": "compute_natal_chart", "arguments": true}),
+        ];
+        for params in malformed {
+            for request in [
+                legacy("tools/call", params.clone()),
+                modern("tools/call", params.clone()),
+            ] {
+                let resp = rpc(&request);
+                assert!(resp.get("result").is_none(), "{params}: {resp}");
+                assert_eq!(resp["error"]["code"], INVALID_PARAMS, "{params}: {resp}");
+            }
+        }
+        // And a call with no `params` at all.
+        let resp = rpc(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call"}));
+        assert_eq!(resp["error"]["code"], INVALID_PARAMS);
+        // The unknown-tool error keeps its data.
+        let resp = rpc(&legacy(
+            "tools/call",
+            json!({"name": "no_such_tool", "arguments": {}}),
+        ));
+        assert_eq!(resp["error"]["data"]["error_code"], "INVALID_PARAMETER");
+        assert!(
+            resp["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("Unknown tool: no_such_tool")
         );
     }
 

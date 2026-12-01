@@ -121,7 +121,7 @@
     }
    }
   },
-  "response": "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32602,\"message\":\"Computation failed: no sunrise at this place and time (polar day or night): the Hindu day cannot be divided, and tribhaga, hora and nathonnata bala need it\",\"data\":{\"error_code\":\"COMPUTATION_FAILED\",\"suggested_action\":\"Check input parameters and try again.\"}}}"
+  "response": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[{\"text\":\"{\\\"error_code\\\":\\\"COMPUTATION_FAILED\\\",\\\"message\\\":\\\"Computation failed: no sunrise at this place and time (polar day or night): the Hindu day cannot be divided, and tribhaga, hora and nathonnata bala need it\\\",\\\"suggested_action\\\":\\\"Check input parameters and try again.\\\"}\",\"type\":\"text\"}],\"isError\":true}}"
  },
  "shadbala_tropical_refused": {
   "request": {
@@ -138,7 +138,7 @@
     }
    }
   },
-  "response": "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32602,\"message\":\"Invalid parameter 'ayanamsha': Shadbala is defined on sidereal positions (the signs, houses and vargas it reads are those of the sidereal zodiac), so a tropical ayanamsha gives no Shadbala; pass one of the sidereal systems, for example IndianOfficial\",\"data\":{\"error_code\":\"INVALID_PARAMETER\",\"suggested_action\":null}}}"
+  "response": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[{\"text\":\"{\\\"error_code\\\":\\\"INVALID_PARAMETER\\\",\\\"message\\\":\\\"Invalid parameter 'ayanamsha': Shadbala is defined on sidereal positions (the signs, houses and vargas it reads are those of the sidereal zodiac), so a tropical ayanamsha gives no Shadbala; pass one of the sidereal systems, for example IndianOfficial\\\",\\\"suggested_action\\\":null}\",\"type\":\"text\"}],\"isError\":true}}"
  },
  "dasha_yogini_rounds": {
   "request": {

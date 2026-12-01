@@ -135,6 +135,12 @@ fn call(server: &McpServer, tool: &str, args: Value) -> Value {
         "{tool} returned an error: {}",
         response["error"]
     );
+    // A tool that ran and refused answers with a result, not an error.
+    assert!(
+        response["result"]["isError"] != true,
+        "{tool} refused its arguments: {}",
+        response["result"]
+    );
     response["result"].clone()
 }
 

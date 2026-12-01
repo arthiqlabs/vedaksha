@@ -699,12 +699,21 @@ fn mcp_call(tool: &str, arguments: serde_json::Value) -> serde_json::Value {
     serde_json::from_str(&server.handle_request(&serde_json::to_string(&request).unwrap())).unwrap()
 }
 
+/// Whether a `tools/call` answer is a refusal: a tool execution error (a
+/// result with `isError: true`, which is how a tool that ran and rejected its
+/// arguments answers) or a protocol error. A helper that only looked for
+/// `error` would call every refusal an acceptance.
+fn is_refused(response: &serde_json::Value) -> bool {
+    response.get("error").is_some() || response["result"]["isError"] == true
+}
+
 /// A natal chart to feed `emit_graph`, as the tool documents accepting.
 fn a_chart() -> serde_json::Value {
     let r = mcp_call(
         "compute_natal_chart",
         serde_json::json!({"julian_day": 2_451_545.0, "latitude": 28.6, "longitude": 77.2}),
     );
+    assert!(!is_refused(&r), "the chart was refused: {r}");
     let text = r["result"]["content"][0]["text"].as_str().unwrap();
     serde_json::from_str(text).unwrap()
 }
@@ -727,8 +736,8 @@ fn emit_graph_rejects_an_observer_off_the_globe() {
                                "latitude": lat, "longitude": lon}),
         );
         assert!(
-            r.get("error").is_some(),
-            "latitude {lat}, longitude {lon} was accepted: {r}"
+            r["result"]["isError"] == true,
+            "latitude {lat}, longitude {lon} was accepted, or refused as a protocol error: {r}"
         );
     }
 }
@@ -747,8 +756,8 @@ fn emit_graph_rejects_a_chart_with_no_instant() {
                            "latitude": 28.6, "longitude": 77.2}),
     );
     assert!(
-        r.get("error").is_some(),
-        "a chart with no instant was accepted: {r}"
+        r["result"]["isError"] == true,
+        "a chart with no instant was accepted, or refused as a protocol error: {r}"
     );
 }
 
@@ -760,7 +769,7 @@ fn emit_graph_still_accepts_a_well_formed_request() {
         serde_json::json!({"chart_json": a_chart(), "format": "json",
                            "latitude": 28.6, "longitude": 77.2}),
     );
-    assert!(r.get("error").is_none(), "valid request rejected: {r}");
+    assert!(!is_refused(&r), "valid request rejected: {r}");
     let text = r["result"]["content"][0]["text"].as_str().unwrap();
     let graph: serde_json::Value = serde_json::from_str(text).unwrap();
     let chart_node = graph["nodes"]

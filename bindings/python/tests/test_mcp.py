@@ -199,11 +199,19 @@ def test_modern_error_statuses_through_http_match_the_rust_binary(server: McpSer
     status, body = _http(server, no_caps, protocol_version=MODERN, mcp_method="tools/list")
     assert body is not None
     assert (status, body["error"]["code"]) == (400, -32602)
-    # A tool's own error stays 200.
+    # A tool's own error stays 200, and it is a result, not a JSON-RPC error.
     call = _modern("tools/call", name="compute_natal_chart", arguments={})
     status, body = _http(
         server, call, protocol_version=MODERN, mcp_method="tools/call",
         mcp_name="compute_natal_chart",
+    )
+    assert body is not None
+    assert (status, body["result"]["isError"]) == (200, True)
+    # An unknown tool is a protocol error, also 200.
+    unknown = _modern("tools/call", name="no_such_tool", arguments={})
+    status, body = _http(
+        server, unknown, protocol_version=MODERN, mcp_method="tools/call",
+        mcp_name="no_such_tool",
     )
     assert body is not None
     assert (status, body["error"]["code"]) == (200, -32602)
@@ -312,6 +320,68 @@ def test_the_text_block_is_the_serialized_structured_content(
     assert list(structured) == [key] and isinstance(structured[key], list) and structured[key]
     assert len(result["content"]) == 1
     assert json.loads(result["content"][0]["text"]) == structured
+
+
+REFUSED_CALLS = [
+    ("compute_natal_chart", {"julian_day": 1.0, "latitude": 28.6, "longitude": 77.2},
+     "DATE_OUT_OF_RANGE"),
+    ("compute_natal_chart", {"julian_day": 2451545.0, "latitude": 95.0, "longitude": 77.2},
+     "INVALID_LATITUDE"),
+    ("compute_natal_chart", {}, "INVALID_PARAMETER"),
+    ("compute_dasha", {"system": "Bogus", "moon_longitude": 45.0, "birth_jd": 2451545.0},
+     "INVALID_PARAMETER"),
+]
+
+
+@pytest.mark.parametrize("modern", [False, True])
+@pytest.mark.parametrize(("tool", "arguments", "code"), REFUSED_CALLS)
+def test_invalid_arguments_are_a_tool_execution_error(
+    server: McpServer, tool: str, arguments: dict, code: str, modern: bool
+) -> None:
+    # "Input validation errors (e.g., date in wrong format, value out of range)"
+    # are Tool Execution Errors, "reported in tool results with `isError: true`",
+    # so a model can read them and retry; not JSON-RPC protocol errors.
+    request = (
+        _modern("tools/call", name=tool, arguments=arguments)
+        if modern
+        else {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+              "params": {"name": tool, "arguments": arguments}}
+    )
+    status, body = _http(
+        server, request,
+        **({"protocol_version": MODERN, "mcp_method": "tools/call", "mcp_name": tool}
+           if modern else {}),
+    )
+    assert status == 200 and body is not None
+    assert "error" not in body, body
+    result = body["result"]
+    assert result["isError"] is True
+    assert "structuredContent" not in result
+    (block,) = result["content"]
+    error = json.loads(block["text"])
+    assert error["error_code"] == code
+    assert error["message"]
+    assert "suggested_action" in error
+
+
+def test_an_unknown_tool_and_a_malformed_call_are_still_protocol_errors(
+    server: McpServer,
+) -> None:
+    for params in [
+        {"name": "no_such_tool", "arguments": {}},
+        {"arguments": {}},
+        {"name": "compute_natal_chart", "arguments": "julian_day=1"},
+        {"name": "compute_natal_chart", "arguments": [1, 2]},
+        {"name": "compute_natal_chart", "arguments": None},
+    ]:
+        request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}
+        status, body = _http(server, request)
+        assert status == 200 and body is not None, params
+        assert "result" not in body, params
+        assert body["error"]["code"] == -32602, params
+    request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+               "params": {"name": "no_such_tool", "arguments": {}}}
+    assert _http(server, request)[1]["error"]["data"]["error_code"] == "INVALID_PARAMETER"  # type: ignore[index]
 
 
 def test_modern_request_without_headers_is_refused_before_the_engine(server: McpServer) -> None:

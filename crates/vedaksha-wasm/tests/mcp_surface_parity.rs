@@ -106,6 +106,12 @@ fn mcp_tool(tool: &str, arguments: Value) -> Value {
         response.get("error").is_none(),
         "MCP call errored: {response}"
     );
+    // A tool that ran and refused its arguments answers with a result whose
+    // `isError` is true, and whose text is the error, not a payload.
+    assert!(
+        response["result"]["isError"] != true,
+        "MCP call was refused: {response}"
+    );
     let text = response["result"]["content"][0]["text"]
         .as_str()
         .expect("MCP tool result carries a text payload");
@@ -417,12 +423,24 @@ fn compute_composite_rejects_mismatched_grahas() {
     });
     let response: Value = serde_json::from_str(&server.handle_request(&request.to_string()))
         .expect("MCP response is JSON");
+    // Invalid input is a tool execution error: a result with `isError: true`
+    // whose text is the error as JSON, not a JSON-RPC protocol error.
+    assert!(
+        response.get("error").is_none() && response["result"]["isError"] == true,
+        "MCP must return a validation error as a tool result, got {response}"
+    );
+    let error: Value = serde_json::from_str(
+        response["result"]["content"][0]["text"]
+            .as_str()
+            .expect("the error carries a text block"),
+    )
+    .expect("the error text is JSON");
     assert_eq!(
-        response["error"]["data"]["error_code"], "INVALID_PARAMETER",
+        error["error_code"], "INVALID_PARAMETER",
         "MCP must return a validation error, got {response}"
     );
     assert!(
-        response["error"]["message"]
+        error["message"]
             .as_str()
             .unwrap_or_default()
             .contains("Moon"),
