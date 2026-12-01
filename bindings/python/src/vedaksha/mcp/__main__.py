@@ -52,6 +52,8 @@ def main(argv: list[str] | None = None) -> int:
         port=args.port,
         token=token,
         require_auth=require_auth,
+        # The same variable the Rust binary reads: the one origin allowed.
+        allowed_origin=os.environ.get("VEDAKSHA_MCP_CORS_ORIGIN") or "*",
     )
     return 0
 

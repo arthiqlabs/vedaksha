@@ -11,16 +11,34 @@
 //!
 //! ## HTTP (Streamable HTTP transport)
 //! Listens on a configurable port and accepts POST requests with JSON-RPC
-//! bodies. Returns JSON responses. Compatible with any MCP client supporting
-//! the Streamable HTTP transport.
+//! bodies at `/mcp` (or `/`). Returns JSON responses. Compatible with any MCP
+//! client supporting the Streamable HTTP transport.
+//!
+//! The server is dual-era (see `vedaksha_mcp::protocol`): a request carrying
+//! per-request `_meta` is served statelessly under revision 2026-07-28 and
+//! must carry the `MCP-Protocol-Version` and `Mcp-Method` headers (and
+//! `Mcp-Name` for `tools/call`); a request without it is served as the
+//! initialize-based revisions expect and needs no header.
+//!
+//! Only `POST` is served on the MCP endpoint. `GET` and `DELETE` there answer
+//! `405 Method Not Allowed`, because this server offers no server-to-client
+//! stream and mints no session; the 2026-07-28 revision says a server that
+//! does not offer them SHOULD answer exactly that.
 //!
 //! ### HTTP authentication (on by default)
 //! In HTTP mode every `POST` must carry `Authorization: Bearer <token>`, where
 //! the token is read from `VEDAKSHA_MCP_TOKEN`. The server refuses to start
-//! without a token unless `--insecure-no-auth` is passed. `/health` and the
-//! informational `GET` are always open (no computation, no data). This is a
-//! deliberate break from the previous open-by-default server: the endpoint
-//! computes on request and must not be exposed unauthenticated.
+//! without a token unless `--insecure-no-auth` is passed. `/health` is always
+//! open (no computation, no data). This is a deliberate break from the
+//! previous open-by-default server: the endpoint computes on request and must
+//! not be exposed unauthenticated.
+//!
+//! ### HTTP `Origin`
+//! A request whose `Origin` header does not match `VEDAKSHA_MCP_CORS_ORIGIN`
+//! is refused with `403` before anything else is looked at, which is what the
+//! transport requires against DNS rebinding. A request with no `Origin`
+//! (every non-browser client) is never refused for it, and the default `*`
+//! admits every origin.
 //!
 //! Usage:
 //!   vedaksha-mcp                       # stdio mode (default)
@@ -39,7 +57,9 @@
 //! Environment:
 //!   VEDAKSHA_MCP_TOKEN        bearer token required of every POST
 //!   VEDAKSHA_MCP_HOST         bind host (default 0.0.0.0; --host overrides)
-//!   VEDAKSHA_MCP_CORS_ORIGIN  Access-Control-Allow-Origin value (default *)
+//!   VEDAKSHA_MCP_CORS_ORIGIN  the one origin allowed: sent as
+//!                             Access-Control-Allow-Origin and enforced on the
+//!                             Origin header (default *, every origin)
 //!   VEDAKSHA_MCP_WORKERS      HTTP worker threads (default: available cores)
 
 use std::io::{self, BufRead, Write};
@@ -217,12 +237,37 @@ fn worker_count(args: &[String]) -> usize {
     n.clamp(1, 64)
 }
 
+/// Everything the HTTP layer decides from configuration rather than from the
+/// request: who may call, and from which origin.
+#[cfg(feature = "http")]
+struct HttpPolicy {
+    auth: AuthConfig,
+    /// `VEDAKSHA_MCP_CORS_ORIGIN`, read once at startup (default `*`). It is
+    /// both the `Access-Control-Allow-Origin` value and the one `Origin` a
+    /// request may present; `*` admits every origin.
+    cors_origin: String,
+}
+
+#[cfg(feature = "http")]
+impl HttpPolicy {
+    fn resolve(args: &[String]) -> Self {
+        let cors_origin = std::env::var("VEDAKSHA_MCP_CORS_ORIGIN")
+            .ok()
+            .filter(|o| !o.is_empty())
+            .unwrap_or_else(|| "*".to_string());
+        Self {
+            auth: AuthConfig::resolve(args),
+            cors_origin,
+        }
+    }
+}
+
 #[cfg(feature = "http")]
 fn run_http(port: u16, args: &[String]) {
     use std::sync::Arc;
     use tiny_http::Server;
 
-    let auth = AuthConfig::resolve(args);
+    let policy = HttpPolicy::resolve(args);
     let host = parse_host(args);
     let addr = format!("{host}:{port}");
     let server = match Server::http(&addr) {
@@ -233,7 +278,7 @@ fn run_http(port: u16, args: &[String]) {
         }
     };
 
-    let auth_state = if auth.token.is_some() {
+    let auth_state = if policy.auth.token.is_some() {
         "auth required"
     } else {
         "AUTH DISABLED"
@@ -251,17 +296,17 @@ fn run_http(port: u16, args: &[String]) {
     // `tiny_http::Server` is `Sync` and hands each `recv()` to exactly one
     // caller, so N threads can pull from the same listener safely.
     let server = Arc::new(server);
-    let auth = Arc::new(auth);
+    let policy = Arc::new(policy);
     let mcp = Arc::new(vedaksha_mcp::server::McpServer::new());
 
     let mut handles = Vec::with_capacity(workers);
     for _ in 0..workers {
         let server = Arc::clone(&server);
-        let auth = Arc::clone(&auth);
+        let policy = Arc::clone(&policy);
         let mcp = Arc::clone(&mcp);
         handles.push(std::thread::spawn(move || {
             for request in server.incoming_requests() {
-                serve_one(request, &auth, &mcp);
+                serve_one(request, &policy, &mcp);
             }
         }));
     }
@@ -271,134 +316,200 @@ fn run_http(port: u16, args: &[String]) {
     }
 }
 
-/// Serve one HTTP request. Identical routing, auth and body handling to the
-/// former inline loop body — factored out so a pool of workers can each run it.
+/// The request headers [`route`] looks at, read off the wire up front so that
+/// routing is a pure function of plain values and tests need no socket.
 #[cfg(feature = "http")]
-fn serve_one(
-    mut request: tiny_http::Request,
-    auth: &AuthConfig,
-    mcp: &vedaksha_mcp::server::McpServer,
-) {
-    use tiny_http::{Method, Response};
+#[derive(Default)]
+struct RequestHeaders {
+    origin: Option<String>,
+    authorization: Option<String>,
+    protocol_version: Option<String>,
+    mcp_method: Option<String>,
+    mcp_name: Option<String>,
+}
 
-    let path = request.url().to_string();
+/// One HTTP response, as plain values.
+#[cfg(feature = "http")]
+struct Reply {
+    status: u16,
+    headers: Vec<(&'static str, String)>,
+    body: Option<String>,
+}
+
+#[cfg(feature = "http")]
+impl Reply {
+    fn json(status: u16, body: impl Into<String>) -> Self {
+        Self {
+            status,
+            headers: vec![("Content-Type", "application/json".into())],
+            body: Some(body.into()),
+        }
+    }
+
+    fn with_header(mut self, name: &'static str, value: impl Into<String>) -> Self {
+        self.headers.push((name, value.into()));
+        self
+    }
+
+    /// Mark the response readable by the one origin the server allows.
+    fn with_cors(self, policy: &HttpPolicy) -> Self {
+        self.with_header("Access-Control-Allow-Origin", policy.cors_origin.clone())
+    }
+
+    /// The response header called `name`, case-insensitively.
+    #[cfg(test)]
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+}
+
+/// Decide the response to one HTTP request. Order matters and is part of the
+/// contract:
+///
+/// 1. `Origin` — a present, disallowed origin is `403` whatever the path,
+///    method or credentials, because it is the DNS-rebinding defence.
+/// 2. Path — `/health` (always open), then anything but `/mcp` and `/` is 404.
+/// 3. `OPTIONS` — the CORS preflight, answered without credentials.
+/// 4. Method — only `POST` is served on the MCP endpoint; the rest are `405`.
+/// 5. Authentication — `401`; nothing below it runs for an unauthenticated
+///    caller, not even reading the body.
+/// 6. The body, handed to [`vedaksha_mcp::server::McpServer::handle_http`],
+///    which owns the era and header rules and the status that follows.
+#[cfg(feature = "http")]
+fn route(
+    policy: &HttpPolicy,
+    mcp: &vedaksha_mcp::server::McpServer,
+    method: &str,
+    path: &str,
+    headers: &RequestHeaders,
+    read_body: impl FnOnce() -> io::Result<String>,
+) -> Reply {
+    if !vedaksha_mcp::protocol::origin_allowed(headers.origin.as_deref(), &policy.cors_origin) {
+        return Reply::json(403, r#"{"error":"origin not allowed"}"#);
+    }
 
     // Health check — always open (liveness only, no computation).
     if path == "/health" {
-        let _ = request
-            .respond(Response::from_string(r#"{"status":"ok"}"#).with_header(content_type_json()));
-        return;
+        return Reply::json(200, r#"{"status":"ok"}"#);
     }
 
     // Only accept /mcp (or root /)
     if path != "/mcp" && path != "/" {
-        let _ = request.respond(Response::from_string("Not Found").with_status_code(404));
-        return;
+        return Reply {
+            status: 404,
+            headers: Vec::new(),
+            body: Some("Not Found".into()),
+        };
     }
 
-    // CORS preflight: browsers preflight because we require the
-    // Authorization header. Answer with the allowed origin + headers.
-    if *request.method() == Method::Options {
-        let _ = request.respond(
-            Response::from_string("")
-                .with_status_code(204)
-                .with_header(cors_origin_header())
-                .with_header(cors_preflight_headers()),
-        );
-        return;
-    }
-
-    if *request.method() != Method::Post {
-        // GET on the MCP endpoint: informational only, always open.
-        if *request.method() == Method::Get {
-            let info = serde_json::json!({
-                "name": "vedaksha-mcp",
-                "version": env!("CARGO_PKG_VERSION"),
-                "transport": "streamable-http",
-                "endpoint": "/mcp",
-                "auth": if auth.token.is_some() { "bearer" } else { "none" },
-            });
-            let _ = request.respond(
-                Response::from_string(info.to_string())
-                    .with_header(content_type_json())
-                    .with_header(cors_origin_header()),
-            );
-            return;
+    // CORS preflight: browsers preflight because we require the Authorization
+    // header, and the modern era adds the three MCP request headers.
+    if method == "OPTIONS" {
+        return Reply {
+            status: 204,
+            headers: Vec::new(),
+            body: None,
         }
-        let _ = request.respond(Response::from_string("Method Not Allowed").with_status_code(405));
-        return;
+        .with_cors(policy)
+        .with_header("Access-Control-Allow-Methods", "POST, OPTIONS")
+        .with_header(
+            "Access-Control-Allow-Headers",
+            "Authorization, Content-Type, MCP-Protocol-Version, Mcp-Method, Mcp-Name",
+        );
+    }
+
+    if method != "POST" {
+        // GET, DELETE and the rest: this server has no stream to open and no
+        // session to end. `Allow` is required on a 405.
+        return Reply {
+            status: 405,
+            headers: Vec::new(),
+            body: Some("Method Not Allowed".into()),
+        }
+        .with_header("Allow", "POST, OPTIONS");
     }
 
     // Authenticate the POST (the only path that computes).
-    let authz = request
-        .headers()
-        .iter()
-        .find(|h| h.field.equiv("Authorization"))
-        .map(|h| h.value.as_str().to_string());
-    if !auth.authorized(authz.as_deref()) {
-        let _ = request.respond(
-            Response::from_string(r#"{"error":"unauthorized"}"#)
-                .with_status_code(401)
-                .with_header(content_type_json())
-                .with_header(cors_origin_header()),
-        );
-        return;
+    if !policy.auth.authorized(headers.authorization.as_deref()) {
+        return Reply::json(401, r#"{"error":"unauthorized"}"#).with_cors(policy);
     }
 
-    // Read the POST body
-    let mut body = String::new();
-    if request.as_reader().read_to_string(&mut body).is_err() {
-        let _ = request.respond(
-            Response::from_string(
-                r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}"#,
-            )
-            .with_status_code(400)
-            .with_header(content_type_json()),
+    let Ok(body) = read_body() else {
+        return Reply::json(
+            400,
+            r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}"#,
         );
-        return;
-    }
-
-    // A notification gets no JSON-RPC reply; the MCP HTTP transport answers
-    // it with 202 Accepted and an empty body.
-    let Some(response_json) = mcp.handle_message(&body) else {
-        let _ = request.respond(Response::empty(202).with_header(cors_origin_header()));
-        return;
     };
 
-    let _ = request.respond(
-        Response::from_string(response_json)
-            .with_header(content_type_json())
-            .with_header(cors_origin_header()),
+    let reply = mcp.handle_http(
+        &body,
+        &vedaksha_mcp::server::HttpHeaders {
+            protocol_version: headers.protocol_version.as_deref(),
+            mcp_method: headers.mcp_method.as_deref(),
+            mcp_name: headers.mcp_name.as_deref(),
+        },
     );
+    match reply.body {
+        // A notification gets no JSON-RPC reply; the MCP HTTP transport
+        // answers it with 202 Accepted and an empty body.
+        None => Reply {
+            status: reply.status,
+            headers: Vec::new(),
+            body: None,
+        }
+        .with_cors(policy),
+        Some(body) => Reply::json(reply.status, body).with_cors(policy),
+    }
 }
 
+/// Read the headers [`route`] needs off a `tiny_http` request.
 #[cfg(feature = "http")]
-fn content_type_json() -> tiny_http::Header {
-    "Content-Type: application/json"
-        .parse::<tiny_http::Header>()
-        .unwrap()
+fn read_headers(request: &tiny_http::Request) -> RequestHeaders {
+    let find = |name: &'static str| {
+        request
+            .headers()
+            .iter()
+            .find(|h| h.field.equiv(name))
+            .map(|h| h.value.as_str().to_string())
+    };
+    RequestHeaders {
+        origin: find("Origin"),
+        authorization: find("Authorization"),
+        protocol_version: find("MCP-Protocol-Version"),
+        mcp_method: find("Mcp-Method"),
+        mcp_name: find("Mcp-Name"),
+    }
 }
 
-/// The `Access-Control-Allow-Origin` value, from `VEDAKSHA_MCP_CORS_ORIGIN`
-/// (default `*`). With bearer auth mandatory, a permissive origin still can't
-/// be used without the token; operators can lock it down here.
+/// Serve one HTTP request: a thin adapter between `tiny_http` and [`route`],
+/// factored out so a pool of workers can each run it.
 #[cfg(feature = "http")]
-fn cors_origin_header() -> tiny_http::Header {
-    let origin = std::env::var("VEDAKSHA_MCP_CORS_ORIGIN").unwrap_or_else(|_| "*".to_string());
-    format!("Access-Control-Allow-Origin: {origin}")
-        .parse::<tiny_http::Header>()
-        .unwrap_or_else(|()| {
-            "Access-Control-Allow-Origin: *"
-                .parse::<tiny_http::Header>()
-                .unwrap()
-        })
-}
+fn serve_one(
+    mut request: tiny_http::Request,
+    policy: &HttpPolicy,
+    mcp: &vedaksha_mcp::server::McpServer,
+) {
+    let headers = read_headers(&request);
+    let method = request.method().as_str().to_string();
+    let path = request.url().to_string();
 
-#[cfg(feature = "http")]
-fn cors_preflight_headers() -> tiny_http::Header {
-    "Access-Control-Allow-Headers: Authorization, Content-Type"
-        .parse::<tiny_http::Header>()
-        .unwrap()
+    let reply = route(policy, mcp, &method, &path, &headers, || {
+        let mut body = String::new();
+        request.as_reader().read_to_string(&mut body)?;
+        Ok(body)
+    });
+
+    let mut response = tiny_http::Response::from_data(reply.body.unwrap_or_default().into_bytes())
+        .with_status_code(reply.status);
+    for (name, value) in reply.headers {
+        if let Ok(header) = tiny_http::Header::from_bytes(name.as_bytes(), value.as_bytes()) {
+            response.add_header(header);
+        }
+    }
+    let _ = request.respond(response);
 }
 
 #[cfg(feature = "http")]
@@ -427,6 +538,7 @@ fn parse_port(args: &[String]) -> u16 {
 #[cfg(all(test, feature = "http"))]
 mod tests {
     use super::*;
+    use vedaksha_mcp::server::McpServer;
 
     #[test]
     fn constant_time_eq_matches_semantics() {
@@ -455,6 +567,255 @@ mod tests {
         assert!(!auth.authorized(Some("bearer s3cr3t"))); // case-sensitive scheme
         assert!(!auth.authorized(None));
         assert!(!auth.authorized(Some("")));
+    }
+
+    // ── routing ───────────────────────────────────────────────────────────────
+
+    fn policy(token: Option<&str>, cors_origin: &str) -> HttpPolicy {
+        HttpPolicy {
+            auth: AuthConfig {
+                token: token.map(String::from),
+            },
+            cors_origin: cors_origin.to_string(),
+        }
+    }
+
+    /// Route one request with no body-read failure.
+    fn call(
+        policy: &HttpPolicy,
+        method: &str,
+        path: &str,
+        headers: &RequestHeaders,
+        body: &str,
+    ) -> Reply {
+        route(policy, &McpServer::new(), method, path, headers, || {
+            Ok(body.to_string())
+        })
+    }
+
+    fn json_body(reply: &Reply) -> serde_json::Value {
+        serde_json::from_str(reply.body.as_deref().expect("a body")).expect("a JSON body")
+    }
+
+    const LIST: &str = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+
+    fn origin(value: &str) -> RequestHeaders {
+        RequestHeaders {
+            origin: Some(value.to_string()),
+            ..RequestHeaders::default()
+        }
+    }
+
+    #[test]
+    fn a_disallowed_origin_is_403_on_every_path_and_method() {
+        let p = policy(None, "https://app.example");
+        let evil = origin("https://evil.example");
+        for (method, path) in [
+            ("POST", "/mcp"),
+            ("POST", "/"),
+            ("GET", "/mcp"),
+            ("OPTIONS", "/mcp"),
+            ("GET", "/health"),
+            ("POST", "/nope"),
+        ] {
+            let reply = call(&p, method, path, &evil, LIST);
+            assert_eq!(reply.status, 403, "{method} {path}");
+            assert_eq!(json_body(&reply)["error"], "origin not allowed");
+            // The refusal must not invite the page to read it.
+            assert_eq!(reply.header("Access-Control-Allow-Origin"), None);
+        }
+    }
+
+    #[test]
+    fn the_origin_check_comes_before_authentication() {
+        // A rebinding page has no token; it must be told 403, not 401, so the
+        // answer does not depend on credentials it cannot have.
+        let p = policy(Some("s3cr3t"), "https://app.example");
+        let reply = call(&p, "POST", "/mcp", &origin("https://evil.example"), LIST);
+        assert_eq!(reply.status, 403);
+    }
+
+    #[test]
+    fn an_absent_or_matching_origin_is_not_refused() {
+        let p = policy(None, "https://app.example");
+        // No Origin: every non-browser client.
+        let none = call(&p, "POST", "/mcp", &RequestHeaders::default(), LIST);
+        assert_eq!(none.status, 200);
+        let same = call(&p, "POST", "/mcp", &origin("https://app.example"), LIST);
+        assert_eq!(same.status, 200);
+    }
+
+    #[test]
+    fn the_default_wildcard_admits_every_origin() {
+        let p = policy(None, "*");
+        let reply = call(
+            &p,
+            "POST",
+            "/mcp",
+            &origin("https://anywhere.example"),
+            LIST,
+        );
+        assert_eq!(reply.status, 200);
+        assert_eq!(reply.header("Access-Control-Allow-Origin"), Some("*"));
+    }
+
+    #[test]
+    fn get_and_delete_on_the_mcp_endpoint_are_405_with_allow() {
+        let p = policy(None, "*");
+        for method in ["GET", "DELETE", "PUT", "HEAD"] {
+            for path in ["/mcp", "/"] {
+                let reply = call(&p, method, path, &RequestHeaders::default(), "");
+                assert_eq!(reply.status, 405, "{method} {path}");
+                assert_eq!(reply.header("Allow"), Some("POST, OPTIONS"));
+            }
+        }
+    }
+
+    #[test]
+    fn health_stays_open_and_unknown_paths_are_404() {
+        // Auth is on and no token is presented: `/health` must still answer.
+        let p = policy(Some("s3cr3t"), "*");
+        let health = call(&p, "GET", "/health", &RequestHeaders::default(), "");
+        assert_eq!(health.status, 200);
+        assert_eq!(json_body(&health)["status"], "ok");
+        let missing = call(&p, "GET", "/nope", &RequestHeaders::default(), "");
+        assert_eq!(missing.status, 404);
+    }
+
+    #[test]
+    fn the_preflight_allows_the_modern_request_headers() {
+        let p = policy(Some("s3cr3t"), "https://app.example");
+        let reply = call(&p, "OPTIONS", "/mcp", &origin("https://app.example"), "");
+        assert_eq!(reply.status, 204);
+        assert_eq!(
+            reply.header("Access-Control-Allow-Origin"),
+            Some("https://app.example")
+        );
+        let allowed = reply
+            .header("Access-Control-Allow-Headers")
+            .expect("allowed headers");
+        for h in [
+            "Authorization",
+            "MCP-Protocol-Version",
+            "Mcp-Method",
+            "Mcp-Name",
+        ] {
+            assert!(allowed.contains(h), "preflight must allow {h}: {allowed}");
+        }
+    }
+
+    #[test]
+    fn a_post_without_the_token_is_401_and_with_it_is_served() {
+        let p = policy(Some("s3cr3t"), "*");
+        let denied = call(&p, "POST", "/mcp", &RequestHeaders::default(), LIST);
+        assert_eq!(denied.status, 401);
+        let allowed = RequestHeaders {
+            authorization: Some("Bearer s3cr3t".into()),
+            ..RequestHeaders::default()
+        };
+        assert_eq!(call(&p, "POST", "/mcp", &allowed, LIST).status, 200);
+    }
+
+    #[test]
+    fn an_unauthenticated_post_never_reads_its_body() {
+        let p = policy(Some("s3cr3t"), "*");
+        let reply = route(
+            &p,
+            &McpServer::new(),
+            "POST",
+            "/mcp",
+            &RequestHeaders::default(),
+            || panic!("the body of an unauthenticated request was read"),
+        );
+        assert_eq!(reply.status, 401);
+    }
+
+    #[test]
+    fn a_notification_is_202_with_no_body() {
+        let p = policy(None, "*");
+        let reply = call(
+            &p,
+            "POST",
+            "/mcp",
+            &RequestHeaders::default(),
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        );
+        assert_eq!(reply.status, 202);
+        assert_eq!(reply.body, None);
+    }
+
+    #[test]
+    fn a_body_that_cannot_be_read_is_a_400_parse_error() {
+        let p = policy(None, "*");
+        let reply = route(
+            &p,
+            &McpServer::new(),
+            "POST",
+            "/mcp",
+            &RequestHeaders::default(),
+            || Err(io::Error::other("connection reset")),
+        );
+        assert_eq!(reply.status, 400);
+        assert_eq!(json_body(&reply)["error"]["code"], -32700);
+    }
+
+    /// A modern `tools/list`, as a 2026-07-28 client sends it.
+    const MODERN_LIST: &str = r#"{"jsonrpc":"2.0","id":7,"method":"tools/list","params":{"_meta":{
+        "io.modelcontextprotocol/protocolVersion":"2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities":{}}}}"#;
+
+    fn modern_headers(version: &str, method: &str) -> RequestHeaders {
+        RequestHeaders {
+            protocol_version: Some(version.into()),
+            mcp_method: Some(method.into()),
+            ..RequestHeaders::default()
+        }
+    }
+
+    #[test]
+    fn a_modern_request_is_served_through_the_http_layer() {
+        let p = policy(None, "*");
+        let reply = call(
+            &p,
+            "POST",
+            "/mcp",
+            &modern_headers("2026-07-28", "tools/list"),
+            MODERN_LIST,
+        );
+        assert_eq!(reply.status, 200);
+        assert_eq!(reply.header("Content-Type"), Some("application/json"));
+        assert_eq!(json_body(&reply)["result"]["resultType"], "complete");
+    }
+
+    #[test]
+    fn a_modern_request_without_its_headers_is_400_header_mismatch() {
+        let p = policy(None, "*");
+        let reply = call(&p, "POST", "/mcp", &RequestHeaders::default(), MODERN_LIST);
+        assert_eq!(reply.status, 400);
+        let body = json_body(&reply);
+        assert_eq!(body["error"]["code"], -32020);
+        assert_eq!(body["id"], 7);
+        // A browser must be able to read the refusal.
+        assert_eq!(reply.header("Access-Control-Allow-Origin"), Some("*"));
+    }
+
+    #[test]
+    fn a_legacy_request_without_headers_is_still_served() {
+        // The client that POSTs `initialize` and then `tools/call` and has
+        // never heard of `Mcp-Method` must keep working.
+        let p = policy(None, "*");
+        let init = call(
+            &p,
+            "POST",
+            "/mcp",
+            &RequestHeaders::default(),
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#,
+        );
+        assert_eq!(init.status, 200);
+        assert_eq!(json_body(&init)["result"]["protocolVersion"], "2025-06-18");
+        let list = call(&p, "POST", "/mcp", &RequestHeaders::default(), LIST);
+        assert_eq!(list.status, 200);
+        assert!(json_body(&list)["result"].get("resultType").is_none());
     }
 }
 

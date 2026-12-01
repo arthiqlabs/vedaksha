@@ -104,3 +104,120 @@ def test_http_auth_enforced() -> None:
         payload = json.loads(r.read())
     names = {t["name"] for t in payload["result"]["tools"]}
     assert names == {t["name"] for t in Vedaksha().list_tools()}
+
+
+# -- Dual era: the real engine, through this transport ------------------------
+#
+# `test_mcp_http.py` tests the HTTP layer against a canned engine. These send
+# real requests to the wasm engine, so they also prove that the version lists
+# repeated in `server.py` are the engine's, and that the status derived from
+# the engine's response is the one Rust's `McpServer::handle_http` returns.
+
+MODERN = "2026-07-28"
+
+
+def _modern(method: str, **params: object) -> dict:
+    return {
+        "jsonrpc": "2.0", "id": 1, "method": method,
+        "params": {
+            **params,
+            "_meta": {
+                "io.modelcontextprotocol/protocolVersion": MODERN,
+                "io.modelcontextprotocol/clientCapabilities": {},
+            },
+        },
+    }
+
+
+def _http(server: McpServer, request: dict, **headers: str) -> tuple[int, dict | None]:
+    status, body = server.handle_http(json.dumps(request), **headers)
+    return status, None if body is None else json.loads(body)
+
+
+def test_engine_discover_lists_the_versions_this_transport_checks_against(server: McpServer) -> None:
+    from vedaksha.mcp.server import SUPPORTED_VERSIONS
+
+    result = json.loads(server.handle_raw(json.dumps(_modern("server/discover"))))["result"]
+    assert result["supportedVersions"] == list(SUPPORTED_VERSIONS)
+    assert result["resultType"] == "complete"
+    assert result["cacheScope"] == "public"
+    assert result["ttlMs"] > 0
+    assert result["_meta"]["io.modelcontextprotocol/serverInfo"]["name"] == "vedaksha-mcp"
+
+
+def test_engine_initialize_negotiates_a_legacy_version(server: McpServer) -> None:
+    def negotiated(requested: str) -> str:
+        request = {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                   "params": {"protocolVersion": requested}}
+        return json.loads(server.handle_raw(json.dumps(request)))["result"]["protocolVersion"]
+
+    assert negotiated("2025-06-18") == "2025-06-18"
+    assert negotiated("2024-11-05") == "2024-11-05"
+    assert negotiated("1900-01-01") == "2025-11-25"
+    assert negotiated(MODERN) == "2025-11-25"
+
+
+def test_engine_ping_answers_an_empty_result(server: McpServer) -> None:
+    resp = json.loads(server.handle_raw('{"jsonrpc":"2.0","id":9,"method":"ping"}'))
+    assert resp["result"] == {}
+
+
+def test_modern_tools_list_through_http_carries_the_modern_fields(server: McpServer) -> None:
+    status, body = _http(
+        server, _modern("tools/list"), protocol_version=MODERN, mcp_method="tools/list"
+    )
+    assert status == 200 and body is not None
+    result = body["result"]
+    assert result["resultType"] == "complete"
+    assert result["cacheScope"] == "public"
+    assert {t["name"] for t in result["tools"]} == {t["name"] for t in Vedaksha().list_tools()}
+
+
+def test_legacy_tools_list_through_http_is_unchanged(server: McpServer) -> None:
+    status, body = _http(server, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+    assert status == 200 and body is not None
+    assert list(body["result"]) == ["tools"]
+
+
+def test_modern_error_statuses_through_http_match_the_rust_binary(server: McpServer) -> None:
+    # Unsupported version: 400, -32022, listing what is served.
+    bad = _modern("tools/list")
+    bad["params"]["_meta"]["io.modelcontextprotocol/protocolVersion"] = "1900-01-01"
+    status, body = _http(server, bad, protocol_version="1900-01-01", mcp_method="tools/list")
+    assert body is not None
+    assert (status, body["error"]["code"]) == (400, -32022)
+    assert body["error"]["data"]["requested"] == "1900-01-01"
+    # `ping` was removed in this revision: an unknown method, 404.
+    status, body = _http(server, _modern("ping"), protocol_version=MODERN, mcp_method="ping")
+    assert body is not None
+    assert (status, body["error"]["code"]) == (404, -32601)
+    # A missing required `_meta` field: -32602, 400.
+    no_caps = _modern("tools/list")
+    del no_caps["params"]["_meta"]["io.modelcontextprotocol/clientCapabilities"]
+    status, body = _http(server, no_caps, protocol_version=MODERN, mcp_method="tools/list")
+    assert body is not None
+    assert (status, body["error"]["code"]) == (400, -32602)
+    # A tool's own error stays 200.
+    call = _modern("tools/call", name="compute_natal_chart", arguments={})
+    status, body = _http(
+        server, call, protocol_version=MODERN, mcp_method="tools/call",
+        mcp_name="compute_natal_chart",
+    )
+    assert body is not None
+    assert (status, body["error"]["code"]) == (200, -32602)
+
+
+def test_modern_request_without_headers_is_refused_before_the_engine(server: McpServer) -> None:
+    status, body = _http(server, _modern("tools/list"))
+    assert body is not None
+    assert (status, body["error"]["code"]) == (400, -32020)
+
+
+def test_legacy_initialize_needs_no_header_through_http(server: McpServer) -> None:
+    status, body = _http(
+        server,
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+         "params": {"protocolVersion": "2025-06-18"}},
+    )
+    assert status == 200 and body is not None
+    assert body["result"]["protocolVersion"] == "2025-06-18"

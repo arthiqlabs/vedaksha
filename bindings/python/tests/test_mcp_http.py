@@ -1,0 +1,394 @@
+# SPDX-License-Identifier: BUSL-1.1
+"""HTTP layer of the Python MCP server: Origin, routing, header rules, status codes.
+
+These tests restate the rules that ``crates/vedaksha-mcp/src/main.rs`` and
+``server.rs`` test on the Rust side, so the two surfaces answer alike. They use
+a canned engine instead of the wasm blob: what is under test is this module's
+own logic, and a test that needs no blob runs everywhere. The tests that send
+real requests to the engine are in ``test_mcp.py``.
+"""
+from __future__ import annotations
+
+import contextlib
+import http.client
+import json
+import threading
+from collections.abc import Iterator
+from typing import Any
+
+import pytest
+
+from vedaksha.mcp.server import (
+    LEGACY_VERSIONS,
+    MODERN_VERSIONS,
+    SUPPORTED_VERSIONS,
+    McpServer,
+    _build_http_server,
+    _status_for,
+    decode_header_value,
+    origin_allowed,
+)
+
+MODERN = "2026-07-28"
+META = {
+    "io.modelcontextprotocol/protocolVersion": MODERN,
+    "io.modelcontextprotocol/clientCapabilities": {},
+}
+LIST = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+MODERN_LIST = {"jsonrpc": "2.0", "id": 7, "method": "tools/list", "params": {"_meta": META}}
+MODERN_CALL = {
+    "jsonrpc": "2.0", "id": 8, "method": "tools/call",
+    "params": {"name": "compute_natal_chart", "arguments": {}, "_meta": META},
+}
+MODERN_HEADERS = {"MCP-Protocol-Version": MODERN, "Mcp-Method": "tools/list"}
+
+
+class CannedEngine:
+    """Stands in for the wasm engine: records calls, answers a fixed response."""
+
+    def __init__(self, response: dict[str, Any] | None = None) -> None:
+        self.response = response or {"jsonrpc": "2.0", "id": 1, "result": {"tools": []}}
+        self.calls: list[dict[str, Any]] = []
+
+    def call_json(self, request: dict[str, Any]) -> dict[str, Any]:
+        self.calls.append(request)
+        return self.response
+
+
+@contextlib.contextmanager
+def running(
+    engine: CannedEngine | None = None,
+    *,
+    token: str | None = "sekret",
+    allowed_origin: str = "*",
+) -> Iterator[tuple[int, CannedEngine]]:
+    engine = engine or CannedEngine()
+    httpd = _build_http_server(
+        McpServer(engine=engine),  # type: ignore[arg-type]
+        host="127.0.0.1",
+        port=0,
+        token=token,
+        require_auth=token is not None,
+        allowed_origin=allowed_origin,
+    )
+    # A short poll interval: `shutdown()` waits one, and the default is 0.5 s.
+    thread = threading.Thread(
+        target=httpd.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True
+    )
+    thread.start()
+    try:
+        yield httpd.server_address[1], engine
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def send(
+    port: int,
+    method: str,
+    path: str = "/mcp",
+    *,
+    headers: dict[str, str] | None = None,
+    body: Any = None,
+) -> tuple[int, dict[str, str], bytes]:
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        payload = None if body is None else json.dumps(body)
+        conn.request(method, path, body=payload, headers=headers or {})
+        resp = conn.getresponse()
+        data = resp.read()
+        return resp.status, {k.lower(): v for k, v in resp.getheaders()}, data
+    finally:
+        conn.close()
+
+
+AUTH = {"Authorization": "Bearer sekret"}
+
+
+# -- Origin ----------------------------------------------------------------
+
+
+def test_a_disallowed_origin_is_403_on_every_path_and_method() -> None:
+    with running(allowed_origin="https://app.example") as (port, engine):
+        evil = {"Origin": "https://evil.example"}
+        for method, path in [
+            ("POST", "/mcp"), ("POST", "/"), ("GET", "/mcp"), ("OPTIONS", "/mcp"),
+            ("GET", "/health"), ("POST", "/nope"),
+        ]:
+            status, headers, data = send(port, method, path, headers=evil, body=LIST)
+            assert status == 403, (method, path)
+            assert json.loads(data)["error"] == "origin not allowed"
+            # The refusal must not invite the page to read it.
+            assert "access-control-allow-origin" not in headers
+        assert engine.calls == []
+
+
+def test_the_origin_check_comes_before_authentication() -> None:
+    with running(allowed_origin="https://app.example") as (port, _):
+        status, _, _ = send(
+            port, "POST", headers={"Origin": "https://evil.example"}, body=LIST
+        )
+        assert status == 403  # not 401: the answer must not depend on a token
+
+
+def test_an_absent_or_matching_origin_is_not_refused() -> None:
+    with running(allowed_origin="https://app.example") as (port, _):
+        assert send(port, "POST", headers=AUTH, body=LIST)[0] == 200
+        same = {**AUTH, "Origin": "https://app.example"}
+        assert send(port, "POST", headers=same, body=LIST)[0] == 200
+
+
+def test_the_default_wildcard_admits_every_origin() -> None:
+    with running() as (port, _):
+        anywhere = {**AUTH, "Origin": "https://anywhere.example"}
+        status, headers, _ = send(port, "POST", headers=anywhere, body=LIST)
+        assert status == 200
+        assert headers["access-control-allow-origin"] == "*"
+
+
+def test_origin_allowed_matches_the_rust_rule() -> None:
+    assert origin_allowed(None, "*")
+    assert origin_allowed(None, "https://app.example")
+    assert origin_allowed("https://evil.example", "*")
+    assert origin_allowed("null", "*")
+    allowed = "https://app.example"
+    assert origin_allowed("https://app.example", allowed)
+    assert origin_allowed("HTTPS://App.Example", allowed)
+    assert origin_allowed("https://app.example/", allowed)
+    for bad in ["https://evil.example", "http://app.example", "https://app.example:8443", "null", ""]:
+        assert not origin_allowed(bad, allowed), bad
+
+
+# -- Routing ---------------------------------------------------------------
+
+
+def test_get_and_delete_on_the_mcp_endpoint_are_405_with_allow() -> None:
+    with running() as (port, _):
+        for method in ["GET", "DELETE", "PUT", "PATCH", "HEAD"]:
+            for path in ["/mcp", "/"]:
+                status, headers, data = send(port, method, path)
+                assert status == 405, (method, path)
+                assert headers["allow"] == "POST, OPTIONS"
+                if method == "HEAD":
+                    assert data == b""
+
+
+def test_health_stays_open_and_unknown_paths_are_404() -> None:
+    with running() as (port, _):  # auth is on and no token is presented
+        status, _, data = send(port, "GET", "/health")
+        assert status == 200
+        assert json.loads(data) == {"status": "ok"}
+        assert send(port, "GET", "/nope")[0] == 404
+        assert send(port, "POST", "/nope", headers=AUTH, body=LIST)[0] == 404
+
+
+def test_the_preflight_allows_the_modern_request_headers() -> None:
+    with running(allowed_origin="https://app.example") as (port, _):
+        status, headers, _ = send(
+            port, "OPTIONS", headers={"Origin": "https://app.example"}
+        )
+        assert status == 204
+        assert headers["access-control-allow-origin"] == "https://app.example"
+        allowed = headers["access-control-allow-headers"]
+        for name in ["Authorization", "MCP-Protocol-Version", "Mcp-Method", "Mcp-Name"]:
+            assert name in allowed, allowed
+
+
+def test_a_post_without_the_token_is_401_and_never_reaches_the_engine() -> None:
+    with running() as (port, engine):
+        assert send(port, "POST", body=LIST)[0] == 401
+        assert engine.calls == []
+        assert send(port, "POST", headers=AUTH, body=LIST)[0] == 200
+        assert len(engine.calls) == 1
+
+
+# -- Notifications and header rules ----------------------------------------
+
+
+def test_a_notification_is_202_with_no_body_and_needs_no_header() -> None:
+    with running() as (port, engine):
+        status, _, data = send(
+            port, "POST", headers=AUTH,
+            body={"jsonrpc": "2.0", "method": "notifications/initialized"},
+        )
+        assert (status, data) == (202, b"")
+        assert engine.calls == []
+
+
+def test_a_modern_request_without_its_headers_is_400_header_mismatch() -> None:
+    with running() as (port, engine):
+        status, headers, data = send(port, "POST", headers=AUTH, body=MODERN_LIST)
+        assert status == 400
+        body = json.loads(data)
+        assert body["error"]["code"] == -32020
+        assert body["id"] == 7
+        assert headers["access-control-allow-origin"] == "*"
+        assert engine.calls == []  # refused before it reached the engine
+
+
+def test_a_fully_headered_modern_request_reaches_the_engine() -> None:
+    with running() as (port, engine):
+        status, _, _ = send(
+            port, "POST", headers={**AUTH, **MODERN_HEADERS}, body=MODERN_LIST
+        )
+        assert status == 200
+        assert len(engine.calls) == 1
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {"Mcp-Method": "tools/list"},                                      # no version
+        {"MCP-Protocol-Version": "2025-11-25", "Mcp-Method": "tools/list"},  # disagrees
+        {"MCP-Protocol-Version": MODERN},                                  # no method
+        {"MCP-Protocol-Version": MODERN, "Mcp-Method": "tools/call"},      # method disagrees
+    ],
+)
+def test_a_modern_request_with_a_missing_or_wrong_header_is_400(headers: dict[str, str]) -> None:
+    with running() as (port, _):
+        status, _, data = send(port, "POST", headers={**AUTH, **headers}, body=MODERN_LIST)
+        assert status == 400
+        assert json.loads(data)["error"]["code"] == -32020
+
+
+def test_a_modern_tool_call_needs_a_matching_mcp_name() -> None:
+    base = {**AUTH, "MCP-Protocol-Version": MODERN, "Mcp-Method": "tools/call"}
+    encoded = "=?base64?Y29tcHV0ZV9uYXRhbF9jaGFydA==?="  # compute_natal_chart
+    other = "=?base64?Y29tcHV0ZV9kYXNoYQ==?="  # compute_dasha
+    cases = [
+        ({"Mcp-Name": "compute_natal_chart"}, 200),
+        ({}, 400),
+        ({"Mcp-Name": "compute_dasha"}, 400),
+        ({"Mcp-Name": encoded}, 200),
+        ({"Mcp-Name": other}, 400),
+        ({"Mcp-Name": "=?base64?***?="}, 400),
+    ]
+    with running() as (port, _):
+        for extra, expected in cases:
+            status, _, _ = send(port, "POST", headers={**base, **extra}, body=MODERN_CALL)
+            assert status == expected, extra
+
+
+def test_a_legacy_request_needs_no_header() -> None:
+    # The client that POSTs initialize and then tools/call and has never heard
+    # of Mcp-Method must keep working.
+    with running() as (port, engine):
+        for body in [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "x", "arguments": {}}},
+            LIST,
+        ]:
+            assert send(port, "POST", headers=AUTH, body=body)[0] == 200
+        assert len(engine.calls) == 3
+
+
+def test_initialize_is_legacy_over_http_even_when_it_carries_modern_meta() -> None:
+    # The engine and stdio treat it so; the header rules must agree, or the
+    # same message is served on one transport and refused on the other.
+    body = {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {"protocolVersion": "2025-06-18", "_meta": META}}
+    with running() as (port, engine):
+        assert send(port, "POST", headers=AUTH, body=body)[0] == 200
+        assert len(engine.calls) == 1
+
+
+def test_a_legacy_request_ignores_the_modern_only_headers() -> None:
+    headers = {**AUTH, "MCP-Protocol-Version": "2025-11-25", "Mcp-Method": "other/thing", "Mcp-Name": "x"}
+    with running() as (port, _):
+        assert send(port, "POST", headers=headers, body=LIST)[0] == 200
+
+
+def test_a_legacy_request_naming_an_unsupported_version_in_the_header_is_400() -> None:
+    with running() as (port, _):
+        for sent in ["1900-01-01", "2025-03-26", "garbage"]:
+            headers = {**AUTH, "MCP-Protocol-Version": sent}
+            status, _, data = send(port, "POST", headers=headers, body=LIST)
+            assert status == 400, sent
+            error = json.loads(data)["error"]
+            assert error["code"] == -32022
+            assert error["data"]["requested"] == sent
+            assert error["data"]["supported"] == list(SUPPORTED_VERSIONS)
+
+
+def test_a_header_that_says_modern_over_a_body_with_no_meta_is_400() -> None:
+    with running() as (port, _):
+        headers = {**AUTH, "MCP-Protocol-Version": MODERN}
+        status, _, data = send(port, "POST", headers=headers, body=LIST)
+        assert status == 400
+        assert json.loads(data)["error"]["code"] == -32020
+
+
+def test_unparseable_bodies_keep_answering_a_parse_error() -> None:
+    server = McpServer(engine=CannedEngine())  # type: ignore[arg-type]
+    status, body = server.handle_http("this is not json")
+    assert status == 200
+    assert body is not None and json.loads(body)["error"]["code"] == -32700
+
+
+# -- Status mapping --------------------------------------------------------
+
+
+def _modern(method: str, meta: dict[str, Any] | None = None, **params: Any) -> dict[str, Any]:
+    return {
+        "jsonrpc": "2.0", "id": 1, "method": method,
+        "params": {**params, "_meta": META if meta is None else meta},
+    }
+
+
+def _error(code: int) -> dict[str, Any]:
+    return {"jsonrpc": "2.0", "id": 1, "error": {"code": code, "message": "x"}}
+
+
+@pytest.mark.parametrize(
+    ("request_", "response", "status"),
+    [
+        # Era-validation failures in a modern request.
+        (_modern("tools/list"), _error(-32022), 400),
+        (_modern("tools/list"), _error(-32601), 404),
+        (_modern("ping"), _error(-32601), 404),
+        (_modern("tools/list", {"io.modelcontextprotocol/protocolVersion": MODERN}), _error(-32602), 400),
+        (_modern("tools/list", {"io.modelcontextprotocol/protocolVersion": 7}), _error(-32602), 400),
+        # A tool's own error stays 200, so a dual-era client probing with a
+        # call does not read a 4xx as a legacy server.
+        (_modern("tools/call", name="x", arguments={}), _error(-32602), 200),
+        # Success, and anything without the modern marker, is 200.
+        (_modern("tools/list"), {"jsonrpc": "2.0", "id": 1, "result": {}}, 200),
+        ({"jsonrpc": "2.0", "id": 1, "method": "no/such"}, _error(-32601), 200),
+        ({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, _error(-32602), 200),
+        # `initialize` is legacy whatever else the request carries.
+        (_modern("initialize"), _error(-32601), 200),
+    ],
+)
+def test_status_follows_the_era_rules(request_: dict[str, Any], response: dict[str, Any], status: int) -> None:
+    assert _status_for(request_, response) == status
+
+
+def test_the_status_reaches_the_client_through_handle_http() -> None:
+    engine = CannedEngine(_error(-32022))
+    server = McpServer(engine=engine)  # type: ignore[arg-type]
+    headers = {"protocol_version": MODERN, "mcp_method": "tools/list"}
+    status, body = server.handle_http(json.dumps(MODERN_LIST), **headers)
+    assert status == 400
+    assert body is not None and json.loads(body)["error"]["code"] == -32022
+
+
+# -- Helpers ---------------------------------------------------------------
+
+
+def test_the_version_lists_have_the_documented_order() -> None:
+    assert SUPPORTED_VERSIONS == ("2026-07-28", "2025-11-25", "2025-06-18", "2024-11-05")
+    assert MODERN_VERSIONS + LEGACY_VERSIONS == SUPPORTED_VERSIONS
+    assert list(SUPPORTED_VERSIONS) == sorted(SUPPORTED_VERSIONS, reverse=True)
+
+
+def test_header_values_in_the_sentinel_are_decoded() -> None:
+    # The examples from the specification's Value Encoding table.
+    assert decode_header_value("compute_dasha") == "compute_dasha"
+    assert decode_header_value("") == ""
+    assert decode_header_value("=?base64?abc") == "=?base64?abc"
+    assert decode_header_value("=?base64?SGVsbG8sIOS4lueVjA==?=") == "Hello, 世界"
+    assert decode_header_value("=?base64?IHBhZGRlZCA=?=") == " padded "
+    assert decode_header_value("=?base64?PT9iYXNlNjQ/bGl0ZXJhbD89?=") == "=?base64?literal?="
+    assert decode_header_value("=?base64?IHBhZGRlZCA?=") == " padded "
+    assert decode_header_value("=?base64?***?=") is None
+    assert decode_header_value("=?base64?/w==?=") is None

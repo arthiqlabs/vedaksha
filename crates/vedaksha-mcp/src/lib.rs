@@ -13,6 +13,7 @@
 //! so no count is repeated in prose that would have to be kept in step.
 #![deny(unsafe_code)]
 
+pub mod protocol;
 pub mod server;
 pub mod tools;
 pub mod validation;

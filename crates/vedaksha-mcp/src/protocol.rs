@@ -1,0 +1,320 @@
+// Copyright © 2026 ArthIQ Labs LLC. All rights reserved.
+// Vedaksha — Vision from Vedas
+// SPDX-License-Identifier: BUSL-1.1
+// Contact: info@arthiq.net | https://vedaksha.net
+
+//! Which MCP protocol revisions this server speaks, and how a message picks
+//! one.
+//!
+//! The server is dual-era, as MCP revision 2026-07-28 allows. A request that
+//! carries `params._meta["io.modelcontextprotocol/protocolVersion"]` is
+//! **modern**: it is served statelessly, according to the revision it names. A
+//! request without that key is **legacy**: it is served as the earlier
+//! initialize-based revisions expect, and the server never requires an
+//! `initialize` first, because the dispatcher holds no session.
+//!
+//! The list holds the revisions whose rules this server meets:
+//!
+//! * `2025-03-26` is left out. That revision says implementations "MUST
+//!   support receiving JSON-RPC batches", and no surface here accepts an
+//!   array. `2025-06-18` removed batching, and `2024-11-05` never had it.
+//! * `2024-11-05` is kept. Its schema puts no `additionalProperties: false` on
+//!   `Tool`, `CallToolResult` or `InitializeResult`, so the `annotations`,
+//!   `outputSchema` and `structuredContent` this server already emits are
+//!   extra members the schema allows, and its `ping` is answered.
+
+use serde_json::Value;
+
+/// Revisions that carry their version, identity and capabilities in each
+/// request's `_meta` instead of an `initialize` handshake.
+pub const MODERN_VERSIONS: [&str; 1] = ["2026-07-28"];
+
+/// Revisions that open with an `initialize` handshake, newest first.
+pub const LEGACY_VERSIONS: [&str; 3] = ["2025-11-25", "2025-06-18", "2024-11-05"];
+
+/// `_meta` key a modern request uses to name its protocol version.
+pub const META_PROTOCOL_VERSION: &str = "io.modelcontextprotocol/protocolVersion";
+
+/// `_meta` key a modern request uses to declare its capabilities. Required,
+/// like the version: a request without it is malformed.
+pub const META_CLIENT_CAPABILITIES: &str = "io.modelcontextprotocol/clientCapabilities";
+
+/// `_meta` key a modern result uses to name the server.
+pub const META_SERVER_INFO: &str = "io.modelcontextprotocol/serverInfo";
+
+/// Freshness hint, in milliseconds, on `server/discover` and `tools/list`.
+///
+/// One hour. The tool list is a compile-time constant of the binary, so it
+/// can change only when a new build is deployed; a long TTL would let a client
+/// keep serving the old list for that whole span after the deploy, while a
+/// refetch costs one cheap request. It is also the value the specification's
+/// own `server/discover` example uses.
+pub const CACHE_TTL_MS: u64 = 3_600_000;
+
+/// Every revision served, newest first. What `server/discover` lists as
+/// `supportedVersions` and what an unsupported-version error offers.
+#[must_use]
+pub fn supported_versions() -> Vec<&'static str> {
+    MODERN_VERSIONS
+        .iter()
+        .chain(LEGACY_VERSIONS.iter())
+        .copied()
+        .collect()
+}
+
+/// The legacy revision to answer an `initialize` that asked for `requested`.
+///
+/// A supported legacy revision is echoed back, as the lifecycle rule
+/// requires. Otherwise the answer is the newest legacy revision not newer
+/// than the one asked for, and the newest legacy revision when there is none
+/// (a future revision, an unknown string, a missing field).
+///
+/// Never a modern revision: `initialize` does not exist there, so an
+/// `InitializeResult` naming one would contradict itself.
+///
+/// The lifecycle text says the fallback "SHOULD be the latest version
+/// supported by the server". "Not newer than requested" departs from that in
+/// exactly one case that matters: a client asking for `2025-03-26`, which this
+/// server does not list. Such a client knows `2025-03-26` and `2024-11-05` and
+/// would disconnect on `2025-11-25`; `2024-11-05` is a version it can speak.
+/// Revisions are ISO dates, so a string comparison orders them.
+#[must_use]
+pub fn negotiate_legacy(requested: Option<&str>) -> &'static str {
+    let latest = LEGACY_VERSIONS[0];
+    let Some(requested) = requested else {
+        return latest;
+    };
+    LEGACY_VERSIONS
+        .iter()
+        .copied()
+        .find(|v| *v <= requested)
+        .unwrap_or(latest)
+}
+
+/// The `_meta` protocol-version value of a request's `params`, if present.
+///
+/// A request is modern when the key is present, whatever its value. A request
+/// naming a revision this server does not serve has to be recognised as modern
+/// so that it is refused with `UnsupportedProtocolVersionError` and not served
+/// as legacy.
+#[must_use]
+pub fn modern_marker(params: &Value) -> Option<&Value> {
+    params.get("_meta")?.get(META_PROTOCOL_VERSION)
+}
+
+/// Decode an HTTP header value that a client may have wrapped in the
+/// `=?base64?...?=` sentinel format (used by `Mcp-Name` when a name is not
+/// plain ASCII, or itself looks like the sentinel).
+///
+/// A value without the sentinel is returned as it is. `None` means the
+/// sentinel was present but its payload is not valid Base64 or not valid
+/// UTF-8, which the caller treats as a mismatch.
+#[must_use]
+pub fn decode_header_value(raw: &str) -> Option<String> {
+    const OPEN: &str = "=?base64?";
+    const CLOSE: &str = "?=";
+    let Some(payload) = raw
+        .strip_prefix(OPEN)
+        .and_then(|rest| rest.strip_suffix(CLOSE))
+    else {
+        return Some(raw.to_string());
+    };
+    String::from_utf8(base64_decode(payload)?).ok()
+}
+
+/// Standard-alphabet Base64, padding optional. Hand-rolled because the
+/// server takes no dependency for one header.
+fn base64_decode(s: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(s.len() * 3 / 4);
+    let mut acc: u32 = 0;
+    let mut bits: u32 = 0;
+    for c in s.trim_end_matches('=').bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        acc = (acc << 6) | u32::from(v);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(u8::try_from((acc >> bits) & 0xFF).ok()?);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    Some(out)
+}
+
+/// Whether a request's `Origin` header is acceptable.
+///
+/// The Streamable HTTP rule is that a server "MUST validate the `Origin`
+/// header on all incoming connections to prevent DNS rebinding attacks" and
+/// "if the `Origin` header is present and invalid" respond `403`. The
+/// specification leaves "invalid" to the operator, so it is defined by the
+/// configured origin (`VEDAKSHA_MCP_CORS_ORIGIN`):
+///
+/// * No `Origin` header is allowed. Browsers attach one to a cross-origin
+///   request and a DNS-rebinding page is a browser page, while a command-line
+///   or server-side client sends none, and rejecting it would break every
+///   non-browser client.
+/// * A present `Origin` is allowed when `allowed` is `*`, which is the default
+///   and is the operator saying every origin is valid, or when it equals
+///   `allowed` (case-insensitively, ignoring a trailing slash).
+#[must_use]
+pub fn origin_allowed(origin: Option<&str>, allowed: &str) -> bool {
+    let Some(origin) = origin else {
+        return true;
+    };
+    allowed == "*"
+        || origin
+            .trim()
+            .trim_end_matches('/')
+            .eq_ignore_ascii_case(allowed.trim().trim_end_matches('/'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn supported_versions_lists_modern_then_legacy_newest_first() {
+        assert_eq!(
+            supported_versions(),
+            ["2026-07-28", "2025-11-25", "2025-06-18", "2024-11-05"]
+        );
+    }
+
+    #[test]
+    fn version_lists_are_sorted_newest_first() {
+        // `negotiate_legacy` and the unsupported-version error both lean on
+        // the order; a list edited out of order would silently change them.
+        let all = supported_versions();
+        assert!(all.windows(2).all(|w| w[0] > w[1]), "{all:?}");
+    }
+
+    #[test]
+    fn negotiate_echoes_a_supported_legacy_version() {
+        for v in LEGACY_VERSIONS {
+            assert_eq!(negotiate_legacy(Some(v)), v);
+        }
+    }
+
+    #[test]
+    fn negotiate_falls_back_to_the_latest_legacy_version() {
+        let latest = "2025-11-25";
+        // Missing, a future revision, a modern revision (which has no
+        // `initialize`), and strings that are not versions at all.
+        for requested in [
+            None,
+            Some("2027-01-01"),
+            Some("2026-07-28"),
+            Some("1.0.0"),
+            Some("1900-01-01"),
+            Some("not a version"),
+            Some(""),
+        ] {
+            assert_eq!(negotiate_legacy(requested), latest, "{requested:?}");
+        }
+    }
+
+    #[test]
+    fn negotiate_gives_a_2025_03_26_client_a_version_it_can_speak() {
+        assert_eq!(negotiate_legacy(Some("2025-03-26")), "2024-11-05");
+        assert_eq!(negotiate_legacy(Some("2025-09-01")), "2025-06-18");
+    }
+
+    #[test]
+    fn negotiate_never_returns_a_modern_version() {
+        for requested in [None, Some("2026-07-28"), Some("2099-01-01")] {
+            assert!(!MODERN_VERSIONS.contains(&negotiate_legacy(requested)));
+        }
+    }
+
+    #[test]
+    fn modern_marker_is_the_presence_of_the_meta_version() {
+        let modern = serde_json::json!({"_meta": {META_PROTOCOL_VERSION: "2026-07-28"}});
+        assert_eq!(
+            modern_marker(&modern),
+            Some(&serde_json::json!("2026-07-28"))
+        );
+        // A non-string value is still the marker; it is rejected later.
+        let odd = serde_json::json!({"_meta": {META_PROTOCOL_VERSION: 7}});
+        assert!(modern_marker(&odd).is_some());
+        // Progress tokens and an empty `_meta` do not make a request modern.
+        assert!(modern_marker(&serde_json::json!({"_meta": {"progressToken": 1}})).is_none());
+        assert!(modern_marker(&serde_json::json!({"_meta": {}})).is_none());
+        assert!(modern_marker(&serde_json::json!({"name": "x"})).is_none());
+        assert!(modern_marker(&Value::Null).is_none());
+    }
+
+    #[test]
+    fn header_values_without_the_sentinel_pass_through() {
+        assert_eq!(
+            decode_header_value("compute_dasha").as_deref(),
+            Some("compute_dasha")
+        );
+        assert_eq!(decode_header_value("").as_deref(), Some(""));
+        // A value that only starts or only ends like the sentinel is plain.
+        assert_eq!(
+            decode_header_value("=?base64?abc").as_deref(),
+            Some("=?base64?abc")
+        );
+    }
+
+    #[test]
+    fn header_values_in_the_sentinel_are_decoded() {
+        // The examples from the specification's Value Encoding table.
+        assert_eq!(
+            decode_header_value("=?base64?SGVsbG8sIOS4lueVjA==?=").as_deref(),
+            Some("Hello, 世界")
+        );
+        assert_eq!(
+            decode_header_value("=?base64?IHBhZGRlZCA=?=").as_deref(),
+            Some(" padded ")
+        );
+        assert_eq!(
+            decode_header_value("=?base64?PT9iYXNlNjQ/bGl0ZXJhbD89?=").as_deref(),
+            Some("=?base64?literal?=")
+        );
+        // Padding is optional.
+        assert_eq!(
+            decode_header_value("=?base64?IHBhZGRlZCA?=").as_deref(),
+            Some(" padded ")
+        );
+    }
+
+    #[test]
+    fn a_malformed_sentinel_payload_is_refused() {
+        assert_eq!(decode_header_value("=?base64?***?="), None);
+        // Valid Base64 of bytes that are not UTF-8.
+        assert_eq!(decode_header_value("=?base64?/w==?="), None);
+    }
+
+    #[test]
+    fn origin_absent_is_always_allowed() {
+        assert!(origin_allowed(None, "*"));
+        assert!(origin_allowed(None, "https://app.example"));
+    }
+
+    #[test]
+    fn origin_wildcard_allows_any_present_origin() {
+        assert!(origin_allowed(Some("https://evil.example"), "*"));
+        assert!(origin_allowed(Some("null"), "*"));
+    }
+
+    #[test]
+    fn origin_configured_must_match() {
+        let allowed = "https://app.example";
+        assert!(origin_allowed(Some("https://app.example"), allowed));
+        assert!(origin_allowed(Some("HTTPS://App.Example"), allowed));
+        assert!(origin_allowed(Some("https://app.example/"), allowed));
+        assert!(!origin_allowed(Some("https://evil.example"), allowed));
+        assert!(!origin_allowed(Some("http://app.example"), allowed));
+        assert!(!origin_allowed(Some("https://app.example:8443"), allowed));
+        assert!(!origin_allowed(Some("null"), allowed));
+        assert!(!origin_allowed(Some(""), allowed));
+    }
+}
