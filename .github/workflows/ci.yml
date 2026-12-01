@@ -177,7 +177,7 @@ jobs:
       - name: Regenerate the parity fixture from the native engine
         run: python tests/conformance/generate_fixture.py
       - name: Install (with test + rest extras)
-        run: pip install -e ".[dev,rest]" httpx
+        run: pip install -e ".[dev,rest]" httpx2
       - name: Lint
         run: ruff check src tests
       - name: Test
