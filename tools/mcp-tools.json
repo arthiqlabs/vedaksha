@@ -1,5 +1,5 @@
 {
-  "engineVersion": "10.2.0",
+  "engineVersion": "11.0.0",
   "tools": [
     {
       "annotations": {
@@ -1988,7 +1988,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Compute Gochara (transit interpretation) for the seven grahas against a natal reference sign per BPHS Ch.29. Returns favourable/unfavourable verdict, house from natal, and raw vedha (obstruction) candidates per planet. The natal reference sign is the caller's choice — typically the natal Moon's sign (Chandra Gochara) or the natal Lagna's sign. Rahu and Ketu are not included.",
+      "description": "Compute Gochara (transit interpretation) for the seven grahas against a natal reference sign per Phaladeepika ch. 26. Returns favourable/unfavourable verdict, house from natal, and raw vedha (obstruction) candidates per planet. The natal reference sign is the caller's choice — typically the natal Moon's sign (Chandra Gochara) or the natal Lagna's sign. Rahu and Ketu are not included.",
       "inputSchema": {
         "properties": {
           "jupiter": {
@@ -2043,10 +2043,10 @@
             "type": "integer"
           },
           "vedha_table": {
-            "default": "Bphs29",
-            "description": "Vedha pair table source",
+            "default": "Phaladeepika26",
+            "description": "Vedha pair table source: the vedha places of Phaladeepika ch. 26, which agree with Muhurta Chintamani ch. 4",
             "enum": [
-              "Bphs29"
+              "Phaladeepika26"
             ],
             "type": "string"
           },
