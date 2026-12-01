@@ -76,10 +76,12 @@ pub struct ToolDefinition {
     /// Key to nest the result under in `structuredContent` when the tool
     /// answers with a JSON array.
     ///
-    /// `structuredContent` must be an object, and six tools here return an
-    /// array. Wrapping happens at the boundary rather than in the handlers, so
-    /// `content[].text` keeps the exact shape callers already parse —
-    /// KundaliMCP among them.
+    /// The 2025-11-25 revision has structured content "returned as a JSON
+    /// object", and 2026-07-28 loosened it to any JSON value, but one
+    /// `tools/list` and one `outputSchema` serve every revision, and five tools
+    /// here return an array. Wrapping happens at the boundary rather than in
+    /// the handlers, and `content[].text` carries the wrapped value too,
+    /// because the text is the serialized `structuredContent`.
     pub structured_key: Option<&'static str>,
 }
 

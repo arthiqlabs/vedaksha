@@ -443,21 +443,25 @@ impl McpServer {
 
         match result {
             Ok(value) => {
-                // MCP requires content[].text to be a plain string.
-                // If the tool returned a JSON string, use it directly.
-                // If it returned an object/array, serialise to a JSON string.
-                // structuredContent is added alongside, never instead of, the
-                // text block: it is what a schema-aware client validates,
-                // while existing callers keep parsing exactly the string they
-                // parse today.
+                // MCP requires content[].text to be a plain string. A tool
+                // that returns structured content carries the same JSON in
+                // both places: "a tool that returns structured content SHOULD
+                // also return the serialized JSON in a TextContent block". So
+                // the text is the serialized `structuredContent`, wrapped array
+                // included, and a client that parses the text and one that
+                // reads `structuredContent` see one value. A tool with no
+                // structured content (no output schema, or a plain string) is
+                // answered with its value serialised, or used directly when it
+                // is already a string.
                 let structured = crate::tools::tool_definitions()
                     .iter()
                     .find(|t| t.name == tool_name)
                     .and_then(|t| t.structured_content(&value));
 
-                let text = match value {
-                    serde_json::Value::String(s) => s,
-                    other => serde_json::to_string(&other).unwrap_or_default(),
+                let text = match (&structured, value) {
+                    (Some(structured), _) => serde_json::to_string(structured).unwrap_or_default(),
+                    (None, serde_json::Value::String(s)) => s,
+                    (None, other) => serde_json::to_string(&other).unwrap_or_default(),
                 };
                 let mut result = serde_json::json!({
                     "content": [{

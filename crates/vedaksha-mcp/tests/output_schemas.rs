@@ -324,6 +324,73 @@ fn every_declared_output_schema_matches_a_real_response() {
     }
 }
 
+/// A tool that returns structured content "SHOULD also return the serialized
+/// JSON in a TextContent block" (tools, 2025-11-25 and 2026-07-28). That is the
+/// same value, not a differently shaped one: a client that parses the text and
+/// a client that reads `structuredContent` must see one thing. Five tools answer
+/// with an array that `structuredContent` wraps under a key, and each used to
+/// put the bare array in the text.
+#[test]
+fn the_text_block_is_the_serialized_structured_content() {
+    let server = McpServer::new();
+    let mut wrapped = Vec::new();
+
+    for (tool, args) in sample_arguments() {
+        let result = call(&server, tool, args);
+        let structured = result
+            .get("structuredContent")
+            .unwrap_or_else(|| panic!("{tool}: no structuredContent"));
+        let text = result["content"][0]["text"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{tool}: no text block"));
+
+        // Compared as parsed values, not as strings: `call` has parsed the
+        // response, and serde_json's default float parsing can differ from the
+        // digits the server wrote by one unit in the last place, which a string
+        // comparison of a re-serialisation would report as a difference. The
+        // text and `structuredContent` are parsed from the same digits here,
+        // so they are equal exactly when the server wrote the same value.
+        let parsed: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(
+            &parsed, structured,
+            "{tool}: the text is not the serialized structuredContent"
+        );
+        assert_eq!(
+            result["content"].as_array().map(Vec::len),
+            Some(1),
+            "{tool}: one text block"
+        );
+
+        let definition = tool_definitions()
+            .into_iter()
+            .find(|t| t.name == tool)
+            .unwrap();
+        if let Some(key) = definition.structured_key {
+            // The wrapped tools: an object holding the array, in both places.
+            assert!(
+                parsed[key].is_array() && parsed.as_object().unwrap().len() == 1,
+                "{tool}: expected {{{key:?}: [...]}}, got {parsed}"
+            );
+            wrapped.push(tool);
+        }
+    }
+
+    // Not vacuous: every tool that declares a wrapper key was exercised.
+    let mut declared: Vec<&str> = tool_definitions()
+        .iter()
+        .filter(|t| t.structured_key.is_some())
+        .map(|t| t.name)
+        .collect();
+    declared.sort_unstable();
+    wrapped.sort_unstable();
+    assert_eq!(wrapped, declared);
+    assert_eq!(
+        declared.len(),
+        5,
+        "the set of wrapped tools changed: {declared:?}"
+    );
+}
+
 /// Every tool is either covered by the sample set above or declares no schema.
 /// Without this, adding a tool with a schema and forgetting the sample would
 /// leave it silently unchecked.

@@ -53,6 +53,17 @@ def test_call_tool_generic(vk: Vedaksha) -> None:
     assert isinstance(result, dict) and result
 
 
+def test_call_tool_of_an_array_tool_returns_the_wrapped_structured_content(
+    vk: Vedaksha,
+) -> None:
+    # The text block is the serialized structuredContent, so the five tools
+    # that answer with an array decode to `{key: [...]}`, not to the bare array.
+    lons = {"sun": 10.0, "moon": 100.0, "mars": 200.0, "mercury": 25.0,
+            "jupiter": 300.0, "venus": 40.0, "saturn": 250.0}
+    result = vk.call_tool("compute_karakas", **lons)
+    assert list(result) == ["karakas"] and isinstance(result["karakas"], list)
+
+
 def test_tool_error_is_structured(vk: Vedaksha) -> None:
     with pytest.raises(ToolError) as exc:
         vk.call_tool("compute_natal_chart")  # missing required args

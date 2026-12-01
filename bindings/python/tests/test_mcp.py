@@ -288,6 +288,32 @@ def test_a_body_that_is_not_a_json_rpc_message_is_400_on_both_surfaces(
     assert status == 200 and body is not None and "result" in json.loads(body)
 
 
+GRAHA_LONGITUDES = {
+    "sun": 10.0, "moon": 100.0, "mars": 200.0, "mercury": 25.0,
+    "jupiter": 300.0, "venus": 40.0, "saturn": 250.0,
+}
+
+
+@pytest.mark.parametrize(
+    ("tool", "key"), [("compute_karakas", "karakas"), ("compute_combustion", "states")]
+)
+def test_the_text_block_is_the_serialized_structured_content(
+    server: McpServer, tool: str, key: str
+) -> None:
+    # "A tool that returns structured content SHOULD also return the serialized
+    # JSON in a TextContent block." These tools answer with an array, which
+    # `structuredContent` wraps under a key, and the text used to be the bare
+    # array. Same assertion as `the_text_block_is_the_serialized_structured_content`
+    # in crates/vedaksha-mcp/tests/output_schemas.rs, through the wasm engine.
+    request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+               "params": {"name": tool, "arguments": GRAHA_LONGITUDES}}
+    result = json.loads(server.handle_raw(json.dumps(request)))["result"]
+    structured = result["structuredContent"]
+    assert list(structured) == [key] and isinstance(structured[key], list) and structured[key]
+    assert len(result["content"]) == 1
+    assert json.loads(result["content"][0]["text"]) == structured
+
+
 def test_modern_request_without_headers_is_refused_before_the_engine(server: McpServer) -> None:
     status, body = _http(server, _modern("tools/list"))
     assert body is not None

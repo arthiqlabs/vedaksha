@@ -109,7 +109,37 @@ fn mcp_tool(tool: &str, arguments: Value) -> Value {
     let text = response["result"]["content"][0]["text"]
         .as_str()
         .expect("MCP tool result carries a text payload");
-    serde_json::from_str(text).expect("the payload is JSON")
+    let payload: Value = serde_json::from_str(text).expect("the payload is JSON");
+
+    // The text is the serialized `structuredContent`, so a tool that answers
+    // with an array carries it nested under its key in both places. The wasm
+    // export answers with the bare array, so what is compared is the value
+    // inside the wrapper, and the wrapper itself is asserted here, where it
+    // would otherwise be silently stripped.
+    if let Some(structured) = response["result"].get("structuredContent") {
+        assert_eq!(
+            &payload, structured,
+            "{tool}: the text block is not the serialized structuredContent"
+        );
+    }
+    let key = vedaksha_mcp::tools::tool_definitions()
+        .into_iter()
+        .find(|t| t.name == tool)
+        .and_then(|t| t.structured_key);
+    match key {
+        Some(key) => {
+            let wrapper = payload
+                .as_object()
+                .unwrap_or_else(|| panic!("{tool} is wrapped under {key:?}, got {payload}"));
+            assert_eq!(
+                wrapper.keys().collect::<Vec<_>>(),
+                [key],
+                "{tool}: the wrapper holds exactly its key"
+            );
+            wrapper[key].clone()
+        }
+        None => payload,
+    }
 }
 
 fn compare(label: &str, tool: &str, arguments: Value, wasm_json: &str) {
