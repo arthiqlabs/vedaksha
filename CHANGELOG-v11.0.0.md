@@ -101,3 +101,12 @@ here does.
   checks the same advisory database. Its `version` pin, which the action
   never read, is removed.
 - `wasm-pack` is pinned (0.15.1, `--locked`) in the release build.
+
+## Docker image name
+
+The MCP server image is now `ghcr.io/arthiqlabs/vedaksha-mcp-server`. The
+previous name, `ghcr.io/arthiqlabs/vedaksha-mcp`, moved to another account
+and GHCR does not let a moved name be reused, so the v11.0.0 tag's own
+Docker push failed. The image was built from the v11.0.0 source and pushed
+under the new name by `publish-docker.yml`, and the MCP Registry entry
+points at it. Images up to v10.2.0 are not under the new name.

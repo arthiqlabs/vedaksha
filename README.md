@@ -26,7 +26,7 @@
 | Python | `pip install vedaksha` | engine via WebAssembly, `py3-none-any`, Python ≥ 3.11 — no Rust toolchain |
 | WASM | `npm install vedaksha-wasm` | browser & edge, no data files |
 | MCP | `cargo install vedaksha-mcp` | stdio + HTTP (bearer auth) |
-| Docker | `docker run -e VEDAKSHA_MCP_TOKEN=… -p 3100:3100 ghcr.io/arthiqlabs/vedaksha-mcp` | multi-arch (amd64 + arm64) |
+| Docker | `docker run -e VEDAKSHA_MCP_TOKEN=… -p 3100:3100 ghcr.io/arthiqlabs/vedaksha-mcp-server` | multi-arch (amd64 + arm64) |
 
 Compute **janam kundali** (natal charts), **panchanga**, **dashas**, **nakshatras**, **vargas**, **shadbala**, **ashtakavarga**, **muhurta** and **transits/gochara** from a sub-arcsecond ephemeris (JPL DE440s/DE441, worst case 0.272″ against Horizons) or from the data-file-free VSOP87A + ELP/MPP02 series (mean 0.160″, worst case 1.473″ over 1900–2025).
 
@@ -91,7 +91,7 @@ const chart = JSON.parse(compute_natal_chart(JSON.stringify({
   "mcpServers": {
     "vedaksha": {
       "command": "docker",
-      "args": ["run", "--rm", "-i", "ghcr.io/arthiqlabs/vedaksha-mcp", "--stdio"]
+      "args": ["run", "--rm", "-i", "ghcr.io/arthiqlabs/vedaksha-mcp-server", "--stdio"]
     }
   }
 }

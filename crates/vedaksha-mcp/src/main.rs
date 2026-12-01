@@ -80,7 +80,7 @@ enum Transport {
 /// assembled by something else: a container image's `CMD`, an MCP client's
 /// launch config, a registry entry. Overriding a default `CMD` requires an
 /// argument to override it *with*, and before this flag there was none, so
-/// `ghcr.io/arthiqlabs/vedaksha-mcp` could not be run over stdio without also
+/// `ghcr.io/arthiqlabs/vedaksha-mcp-server` could not be run over stdio without also
 /// overriding the entrypoint.
 fn transport_from(args: &[String]) -> Transport {
     let http = args.iter().any(|a| a == "--http");

@@ -10,7 +10,7 @@ vedaksha-mcp                                   # stdio, for Claude Desktop, Curs
 VEDAKSHA_MCP_TOKEN=... vedaksha-mcp --http     # HTTP on :3100, auth on
 ```
 
-Or with Docker: `docker run --rm -i ghcr.io/arthiqlabs/vedaksha-mcp --stdio`.
+Or with Docker: `docker run --rm -i ghcr.io/arthiqlabs/vedaksha-mcp-server --stdio`.
 
 Part of [Vedaksha](https://github.com/arthiqlabs/vedaksha), a clean-room Rust ephemeris and Vedic astrology (Jyotish) engine.
 

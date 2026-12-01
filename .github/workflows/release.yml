@@ -299,14 +299,14 @@ jobs:
           # AVX2 flag applies only to amd64 and arm64 builds on NEON baseline.
           platforms: linux/amd64,linux/arm64
           tags: |
-            ghcr.io/arthiqlabs/vedaksha-mcp:latest
-            ghcr.io/arthiqlabs/vedaksha-mcp:${{ github.ref_name }}
+            ghcr.io/arthiqlabs/vedaksha-mcp-server:latest
+            ghcr.io/arthiqlabs/vedaksha-mcp-server:${{ github.ref_name }}
 
   publish-mcp-registry:
     name: Publish to MCP Registry
     # Depends on `docker` because server.json declares the published image as
     # an installable OCI package from v7.3.0. Publishing the registry entry
-    # first would advertise ghcr.io/arthiqlabs/vedaksha-mcp:<tag> to every MCP
+    # first would advertise ghcr.io/arthiqlabs/vedaksha-mcp-server:<tag> to every MCP
     # client while that tag did not yet exist — a pull failure for anyone who
     # resolved it in the window between the two jobs.
     needs: [version-check, test, docker]

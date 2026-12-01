@@ -1,0 +1,66 @@
+# Build and push the MCP server image for an existing release tag, on demand.
+#
+# release.yml pushes the image on a tag. This exists for the case that
+# happened at v11.0.0: every other publish succeeded and the Docker push alone
+# failed, because the image name the tag's release.yml named
+# (ghcr.io/arthiqlabs/vedaksha-mcp) had moved to another account and GHCR
+# refuses a moved name. Re-running the failed job replays the tag's own
+# release.yml, which still names the old image, and a published tag is never
+# moved. So the image name is fixed on the default branch and the image is
+# built from the tag's source here.
+#
+# The build context is the tag, not the default branch: the image is the
+# released code, and its io.modelcontextprotocol.server.name label is the one
+# the tag's Dockerfile carries. Run publish-mcp-registry.yml after this, since
+# the registry entry points at the image.
+name: Publish Docker image for a release tag
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build, e.g. v11.0.0"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  docker:
+    name: Push Docker image (multi-arch)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Check the tag
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::'$TAG' is not a release tag (vMAJOR.MINOR.PATCH)"
+            exit 1
+          fi
+          if ! git ls-remote --exit-code --tags "https://github.com/${GITHUB_REPOSITORY}.git" "refs/tags/$TAG" >/dev/null; then
+            echo "::error::tag $TAG does not exist"
+            exit 1
+          fi
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          push: true
+          platforms: linux/amd64,linux/arm64
+          tags: |
+            ghcr.io/arthiqlabs/vedaksha-mcp-server:latest
+            ghcr.io/arthiqlabs/vedaksha-mcp-server:${{ inputs.tag }}
