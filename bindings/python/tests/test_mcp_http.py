@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import http.client
 import json
+import socket
 import threading
 from collections.abc import Iterator
 from typing import Any
@@ -20,6 +21,7 @@ import pytest
 
 from vedaksha.mcp.server import (
     LEGACY_VERSIONS,
+    MAX_BODY_BYTES,
     MODERN_VERSIONS,
     SUPPORTED_VERSIONS,
     McpServer,
@@ -208,6 +210,225 @@ def test_a_post_without_the_token_is_401_and_never_reaches_the_engine() -> None:
         assert engine.calls == []
         assert send(port, "POST", headers=AUTH, body=LIST)[0] == 200
         assert len(engine.calls) == 1
+
+
+# -- Body framing ------------------------------------------------------------
+#
+# `http.server` decodes no transfer coding. Reading only `Content-Length` bytes
+# made a chunked POST arrive empty, so the engine answered a parse error to a
+# well-formed request. Chunked bodies are decoded (the Rust binary's HTTP
+# library decodes them too) and both framings are capped.
+
+BODY = json.dumps(LIST).encode()
+
+
+def _chunks(data: bytes, sizes: list[int]) -> bytes:
+    """``data`` in chunks of the given sizes (the last repeats), then the last chunk."""
+    out, i, n = b"", 0, 0
+    while i < len(data):
+        size = sizes[min(n, len(sizes) - 1)]
+        out += b"%x\r\n" % len(data[i:i + size]) + data[i:i + size] + b"\r\n"
+        i, n = i + size, n + 1
+    return out + b"0\r\n\r\n"
+
+
+def raw_post(
+    port: int,
+    headers: list[str],
+    body: bytes = b"",
+    *,
+    half_close: bool = False,
+    auth: bool = True,
+) -> tuple[int, dict[str, str], bytes, bool]:
+    """Send hand-framed bytes; return status, headers, body and whether the server hung up."""
+    head = "POST /mcp HTTP/1.1\r\nHost: localhost\r\n"
+    if auth:
+        head += "Authorization: Bearer sekret\r\n"
+    head += "".join(f"{h}\r\n" for h in headers) + "\r\n"
+    with socket.create_connection(("127.0.0.1", port), timeout=3) as sock:
+        sock.sendall(head.encode() + body)
+        if half_close:
+            sock.shutdown(socket.SHUT_WR)
+        response = http.client.HTTPResponse(sock, method="POST")
+        response.begin()
+        data = response.read()
+        # A server that keeps the connection stays silent; one that closes it
+        # sends EOF at once.
+        sock.settimeout(0.5)
+        try:
+            hung_up = sock.recv(1) == b""
+        except TimeoutError:
+            hung_up = False
+        return response.status, {k.lower(): v for k, v in response.getheaders()}, data, hung_up
+
+
+def test_a_chunked_body_is_decoded_and_the_connection_stays_usable() -> None:
+    with running() as (port, engine):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            for pieces in ([BODY], [BODY[:7], BODY[7:30], BODY[30:]], [BODY[:1], BODY[1:]]):
+                conn.request(
+                    "POST", "/mcp", body=iter(pieces), headers=AUTH, encode_chunked=True
+                )
+                resp = conn.getresponse()
+                assert resp.status == 200
+                assert json.loads(resp.read())["result"] == {"tools": []}
+        finally:
+            conn.close()
+        # Each request arrived whole, on one connection.
+        assert engine.calls == [LIST, LIST, LIST]
+
+
+def test_chunk_extensions_and_trailers_are_ignored() -> None:
+    head, tail = BODY[:10], BODY[10:]
+    framed = (
+        b"%X;name=value\r\n" % len(head) + head + b"\r\n"
+        + b"%x \t;x\r\n" % len(tail) + tail + b"\r\n"
+        + b"0\r\nX-Checksum: abc\r\nX-Other: 1\r\n\r\n"
+    )
+    with running() as (port, engine):
+        status, _, data, _ = raw_post(port, ["Transfer-Encoding: chunked"], framed)
+        assert status == 200, data
+        assert engine.calls == [LIST]
+
+
+def test_an_empty_chunked_body_is_an_empty_body() -> None:
+    with running() as (port, engine):
+        status, _, data, _ = raw_post(port, ["Transfer-Encoding: chunked"], b"0\r\n\r\n")
+        assert status == 400
+        assert json.loads(data)["error"]["code"] == -32700
+        assert engine.calls == []
+
+
+@pytest.mark.parametrize(
+    "framed",
+    [
+        b"zz\r\n{}\r\n0\r\n\r\n",                       # not hexadecimal
+        b"+2\r\n{}\r\n0\r\n\r\n",                       # a sign is not a digit
+        b" 2\r\n{}\r\n0\r\n\r\n",                       # leading space
+        b"\r\n{}\r\n0\r\n\r\n",                         # no size
+        b"2\n{}\r\n0\r\n\r\n",                           # bare LF after the size
+        b"2\r\n{}0\r\n\r\n",                              # no CRLF after the data
+        b"2\r\n{}\n0\r\n\r\n",                           # bare LF after the data
+        b"2\r\n{",                                         # the data is cut short
+        b"2\r\n{}\r\n",                                    # no last chunk
+        b"2\r\n{}\r\n0\r\nX: 1\r\n",                     # the trailer is cut short
+        b"2\r\n{}\r\n0\r\n" + b"X: 1\r\n" * 70 + b"\r\n",  # too many trailer lines
+        b"2;" + b"x" * 5000 + b"\r\n{}\r\n0\r\n\r\n",     # an overlong size line
+        b"000000000\r\n\r\n",                              # nine size digits
+    ],
+)
+def test_a_malformed_chunked_body_is_400_and_closes_the_connection(framed: bytes) -> None:
+    with running() as (port, engine):
+        status, headers, data, hung_up = raw_post(
+            port, ["Transfer-Encoding: chunked"], framed, half_close=True
+        )
+        assert status == 400
+        assert json.loads(data)["error"]["code"] == -32700
+        assert headers["connection"] == "close"
+        assert hung_up
+        assert engine.calls == []
+
+
+def test_a_body_exactly_at_the_cap_is_served_with_either_framing() -> None:
+    padded = b" " * (MAX_BODY_BYTES - len(BODY)) + BODY  # leading whitespace is valid JSON
+    assert len(padded) == MAX_BODY_BYTES
+    with running() as (port, engine):
+        status, _, _, _ = raw_post(port, [f"Content-Length: {len(padded)}"], padded)
+        assert status == 200
+        status, _, _, _ = raw_post(port, ["Transfer-Encoding: chunked"], _chunks(padded, [1 << 16]))
+        assert status == 200
+        assert engine.calls == [LIST, LIST]
+
+
+def test_a_body_over_the_cap_is_413_and_closes_the_connection() -> None:
+    over = MAX_BODY_BYTES + 1
+    cases = [
+        # Content-Length: refused on the header, the body is never sent.
+        (["Content-Length: %d" % over], b""),
+        # One chunk that declares more than the cap.
+        (["Transfer-Encoding: chunked"], b"%x\r\n" % over),
+        # Two chunks that together pass it; the second is refused on its size
+        # line, before its data is read.
+        (["Transfer-Encoding: chunked"], b"1\r\n{\r\n" + b"%x\r\n" % MAX_BODY_BYTES),
+    ]
+    with running() as (port, engine):
+        for headers, body in cases:
+            status, response_headers, data, hung_up = raw_post(port, headers, body)
+            assert status == 413, headers
+            assert json.loads(data) == {"error": "request body too large"}
+            assert response_headers["connection"] == "close"
+            assert hung_up
+        assert engine.calls == []
+
+
+def test_transfer_encoding_decides_when_content_length_is_also_sent() -> None:
+    # A wrong length that, honoured, would cut the message short.
+    with running() as (port, engine):
+        status, headers, data, hung_up = raw_post(
+            port, ["Content-Length: 3", "Transfer-Encoding: chunked"], _chunks(BODY, [20])
+        )
+        assert status == 200, data
+        assert engine.calls == [LIST]
+        # Two framings that disagree: do not keep the connection, whoever is
+        # right (RFC 9112 section 6.1).
+        assert headers["connection"] == "close"
+        assert hung_up
+
+
+@pytest.mark.parametrize(
+    "coding", ["gzip", "gzip, chunked", "chunked, gzip", "chunked, chunked", "identity"]
+)
+def test_an_unsupported_transfer_coding_is_501_and_closes_the_connection(coding: str) -> None:
+    with running() as (port, engine):
+        status, headers, data, hung_up = raw_post(
+            port, [f"Transfer-Encoding: {coding}"], _chunks(BODY, [20])
+        )
+        assert status == 501
+        assert json.loads(data) == {"error": "unsupported transfer coding"}
+        assert headers["connection"] == "close"
+        assert hung_up
+        assert engine.calls == []
+
+
+@pytest.mark.parametrize("length", ["abc", "-1", "+5", "1_0", "5, 5", "0x10", "", "9" * 19])
+def test_a_malformed_content_length_is_400(length: str) -> None:
+    with running() as (port, engine):
+        status, headers, data, hung_up = raw_post(port, [f"Content-Length: {length}"], BODY)
+        assert status == 400, length
+        assert json.loads(data)["error"]["code"] == -32700
+        assert headers["connection"] == "close"
+        assert hung_up
+        assert engine.calls == []
+
+
+def test_content_length_headers_that_disagree_are_400_and_a_repeat_is_not() -> None:
+    with running() as (port, engine):
+        status, *_ = raw_post(port, ["Content-Length: 5", "Content-Length: 7"], BODY)
+        assert status == 400
+        assert engine.calls == []
+        both = [f"Content-Length: {len(BODY)}", f"Content-Length: {len(BODY)}"]
+        status, *_ = raw_post(port, both, BODY)
+        assert status == 200
+        assert engine.calls == [LIST]
+
+
+def test_a_body_shorter_than_its_content_length_is_400() -> None:
+    with running() as (port, engine):
+        status, _, _, _ = raw_post(
+            port, [f"Content-Length: {len(BODY) + 10}"], BODY, half_close=True
+        )
+        assert status == 400
+        assert engine.calls == []
+
+
+def test_an_unauthenticated_chunked_post_is_401_before_its_body_is_read() -> None:
+    with running() as (port, engine):
+        status, _, _, _ = raw_post(
+            port, ["Transfer-Encoding: chunked"], _chunks(BODY, [20]), auth=False
+        )
+        assert status == 401
+        assert engine.calls == []
 
 
 # -- Notifications and header rules ----------------------------------------

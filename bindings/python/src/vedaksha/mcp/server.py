@@ -20,6 +20,7 @@ import base64
 import binascii
 import hmac
 import json
+import re
 import sys
 from typing import Any
 
@@ -39,6 +40,16 @@ METHOD_NOT_FOUND = -32601
 INVALID_PARAMS = -32602
 HEADER_MISMATCH = -32020
 UNSUPPORTED_PROTOCOL_VERSION = -32022
+
+# The largest POST body read, whether it is framed by `Content-Length` or by
+# chunked transfer coding. A request is one JSON-RPC message; the largest real
+# one is a chart handed to `emit_graph`, a few tens of kilobytes.
+MAX_BODY_BYTES = 1 << 20
+
+# The longest chunk-size line, chunk extensions included, and the most trailer
+# lines, that a chunked body may carry.
+_MAX_FRAMING_LINE = 4096
+_MAX_TRAILER_LINES = 64
 
 _ABSENT = object()
 
@@ -258,6 +269,60 @@ def _status_for(request: Any, response: Any) -> int:
     return 200
 
 
+class _BodyRefused(Exception):
+    """A request body this server will not read: the status and body to answer with."""
+
+    def __init__(self, status: int, body: str) -> None:
+        super().__init__(status)
+        self.status = status
+        self.body = body
+
+
+def _refusal(status: int, what: str) -> _BodyRefused:
+    return _BodyRefused(status, json.dumps({"error": what}))
+
+
+def _malformed_body() -> _BodyRefused:
+    # The same answer the Rust binary gives a body it cannot read.
+    return _BodyRefused(400, json.dumps(_PARSE_ERROR))
+
+
+def _read_chunked(rfile: Any, limit: int) -> bytes:
+    """Decode a ``Transfer-Encoding: chunked`` body, refusing more than ``limit`` bytes.
+
+    The framing is read strictly (RFC 9112 section 7.1): a hexadecimal size, an
+    optional extension that is ignored, CRLF, that many bytes, CRLF, and after
+    the zero-size chunk an optional trailer section that is read and dropped.
+    Anything else is malformed. A chunk whose declared size would take the body
+    past ``limit`` is refused before its data is read.
+    """
+    body = bytearray()
+    while True:
+        line = rfile.readline(_MAX_FRAMING_LINE + 1)
+        if len(line) > _MAX_FRAMING_LINE or not line.endswith(b"\r\n"):
+            raise _malformed_body()
+        # No whitespace before the size; some, before the extension, is allowed.
+        size_text = line[:-2].split(b";", 1)[0].rstrip(b" \t")
+        if not re.fullmatch(rb"[0-9A-Fa-f]{1,8}", size_text):
+            raise _malformed_body()
+        size = int(size_text, 16)
+        if size == 0:
+            break
+        if len(body) + size > limit:
+            raise _refusal(413, "request body too large")
+        data = rfile.read(size)
+        if len(data) != size or rfile.read(2) != b"\r\n":
+            raise _malformed_body()
+        body += data
+    for _ in range(_MAX_TRAILER_LINES):
+        line = rfile.readline(_MAX_FRAMING_LINE + 1)
+        if line == b"\r\n":
+            return bytes(body)
+        if len(line) > _MAX_FRAMING_LINE or not line.endswith(b"\r\n"):
+            raise _malformed_body()
+    raise _malformed_body()
+
+
 class McpServer:
     """Wraps an :class:`~vedaksha._engine.Engine` for one-request dispatch."""
 
@@ -373,6 +438,8 @@ def _build_http_server(
             if body and ctype:
                 self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
+            if self.close_connection:
+                self.send_header("Connection", "close")
             if cors:
                 self.send_header("Access-Control-Allow-Origin", allowed_origin)
             for name, value in headers:
@@ -390,6 +457,46 @@ def _build_http_server(
                 return False
             # Constant-time compare to avoid leaking the token via timing.
             return hmac.compare_digest(header[len(prefix):], token or "")
+
+        def _read_body(self) -> bytes:
+            """The POST body, framed by chunked transfer coding or ``Content-Length``.
+
+            ``http.server`` decodes neither, and reading only ``Content-Length``
+            bytes made a chunked body arrive empty. Chunked bodies are decoded
+            because the Rust binary's HTTP library decodes them, and a client
+            that streams its request (no length known up front) sends them.
+            Either framing is capped at ``MAX_BODY_BYTES``.
+
+            When both framings are sent the transfer coding decides and the
+            length is ignored, and the connection is closed after the answer: a
+            sender and a front-end that disagree about where a body ends is how
+            requests are smuggled (RFC 9112 section 6.1).
+            """
+            codings = [
+                token.strip().lower()
+                for value in self.headers.get_all("Transfer-Encoding", [])
+                for token in value.split(",")
+            ]
+            if codings:
+                if codings != ["chunked"]:
+                    # "A server that receives a request message with a transfer
+                    # coding it does not understand SHOULD respond with 501".
+                    raise _refusal(501, "unsupported transfer coding")
+                if self.headers.get("Content-Length") is not None:
+                    self.close_connection = True
+                return _read_chunked(self.rfile, MAX_BODY_BYTES)
+            lengths = {v.strip() for v in self.headers.get_all("Content-Length", [])}
+            if not lengths:
+                return b""
+            if len(lengths) != 1 or not re.fullmatch(r"[0-9]{1,18}", next(iter(lengths))):
+                raise _malformed_body()
+            length = int(next(iter(lengths)))
+            if length > MAX_BODY_BYTES:
+                raise _refusal(413, "request body too large")
+            data = self.rfile.read(length)
+            if len(data) != length:
+                raise _malformed_body()
+            return data
 
         def _handle(self) -> None:
             """Every method comes through here; the order is the contract.
@@ -434,8 +541,14 @@ def _build_http_server(
             if not self._authorized():
                 self._send(401, b'{"error":"unauthorized"}', cors=True)
                 return
-            length = int(self.headers.get("Content-Length", 0))
-            raw = self.rfile.read(length).decode("utf-8", "replace")
+            try:
+                raw = self._read_body().decode("utf-8", "replace")
+            except _BodyRefused as refusal:
+                # What is left of the body is unread, so the next request on
+                # this connection cannot be told from it.
+                self.close_connection = True
+                self._send(refusal.status, refusal.body.encode(), cors=True)
+                return
             status, body = server.handle_http(
                 raw,
                 protocol_version=self.headers.get("MCP-Protocol-Version"),
