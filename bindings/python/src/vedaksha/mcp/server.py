@@ -4,16 +4,203 @@
 The engine already speaks JSON-RPC 2.0 (it *is* an MCP server compiled to wasm),
 so these transports are thin: read a request, hand the raw bytes to
 ``Engine.call_json``, write the response. The only real logic here is the HTTP
-auth layer the Rust engine lacks.
+layer the engine lacks: bearer auth, ``Origin`` validation, routing, and the
+header rules of the Streamable HTTP transport, which restate the ones in
+``crates/vedaksha-mcp/src/server.rs`` (``McpServer::handle_http``) and
+``main.rs`` so that this surface and the Rust binary answer alike.
+
+Protocol versions, ``server/discover``, ``initialize`` negotiation and the
+modern ``_meta`` rules all live in the engine; this module repeats only the
+version lists, because an HTTP header is checked against them before the
+request is forwarded.
 """
 from __future__ import annotations
 
+import base64
+import binascii
 import hmac
 import json
 import sys
 from typing import Any
 
 from .._engine import Engine, default_engine
+
+# Mirror crates/vedaksha-mcp/src/protocol.rs. The test suite asserts that the
+# engine's `server/discover` lists exactly SUPPORTED_VERSIONS.
+MODERN_VERSIONS = ("2026-07-28",)
+LEGACY_VERSIONS = ("2025-11-25", "2025-06-18", "2024-11-05")
+SUPPORTED_VERSIONS = MODERN_VERSIONS + LEGACY_VERSIONS
+
+META_PROTOCOL_VERSION = "io.modelcontextprotocol/protocolVersion"
+META_CLIENT_CAPABILITIES = "io.modelcontextprotocol/clientCapabilities"
+
+METHOD_NOT_FOUND = -32601
+INVALID_PARAMS = -32602
+HEADER_MISMATCH = -32020
+UNSUPPORTED_PROTOCOL_VERSION = -32022
+
+_ABSENT = object()
+
+_PARSE_ERROR = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}
+
+
+def origin_allowed(origin: str | None, allowed: str = "*") -> bool:
+    """Whether a request's ``Origin`` header is acceptable.
+
+    No ``Origin`` is always allowed: browsers attach one to a cross-origin
+    request, and a DNS-rebinding page is a browser page, while every
+    non-browser client sends none. A present ``Origin`` is allowed when
+    ``allowed`` is ``*`` (the default, every origin) or equals it,
+    case-insensitively and ignoring a trailing slash. Same rule as
+    ``vedaksha_mcp::protocol::origin_allowed``.
+    """
+    if origin is None:
+        return True
+    return allowed == "*" or origin.strip().rstrip("/").lower() == allowed.strip().rstrip("/").lower()
+
+
+def decode_header_value(raw: str) -> str | None:
+    """Decode a header value that may be wrapped in ``=?base64?...?=``.
+
+    A value without the sentinel is returned as it is; ``None`` means the
+    sentinel was present but its payload is not valid Base64 or UTF-8.
+    """
+    opening, closing = "=?base64?", "?="
+    if not (raw.startswith(opening) and raw.endswith(closing) and len(raw) >= len(opening) + len(closing)):
+        return raw
+    payload = raw[len(opening):-len(closing)]
+    try:
+        padded = payload + "=" * (-len(payload) % 4)
+        return base64.b64decode(padded, validate=True).decode("utf-8")
+    except (binascii.Error, ValueError):
+        return None
+
+
+def _meta_version(params: Any) -> Any:
+    """The ``_meta`` protocol-version value of a request's params, or ``_ABSENT``.
+
+    Its presence, not its value, is what makes a request modern.
+    """
+    if isinstance(params, dict):
+        meta = params.get("_meta")
+        if isinstance(meta, dict) and META_PROTOCOL_VERSION in meta:
+            return meta[META_PROTOCOL_VERSION]
+    return _ABSENT
+
+
+def _is_notification(request: Any) -> bool:
+    """A valid JSON-RPC 2.0 notification: ``jsonrpc`` 2.0, a string ``method``, no ``id``."""
+    return (
+        isinstance(request, dict)
+        and request.get("jsonrpc") == "2.0"
+        and isinstance(request.get("method"), str)
+        and "id" not in request
+    )
+
+
+def _error_body(request_id: Any, code: int, message: str, data: Any = None) -> str:
+    error: dict[str, Any] = {"code": code, "message": message}
+    if data is not None:
+        error["data"] = data
+    return json.dumps({"jsonrpc": "2.0", "id": request_id, "error": error})
+
+
+def _unsupported_version_body(request_id: Any, requested: str) -> str:
+    return _error_body(
+        request_id,
+        UNSUPPORTED_PROTOCOL_VERSION,
+        "Unsupported protocol version",
+        {"supported": list(SUPPORTED_VERSIONS), "requested": requested},
+    )
+
+
+def _mismatch_body(request_id: Any, why: str) -> str:
+    return _error_body(request_id, HEADER_MISMATCH, f"Header mismatch: {why}")
+
+
+def _header_rejection(
+    request: dict[str, Any],
+    protocol_version: str | None,
+    mcp_method: str | None,
+    mcp_name: str | None,
+) -> str | None:
+    """Apply the Streamable HTTP header rules; a response body means "answer 400".
+
+    A *modern* request (one carrying the ``_meta`` protocol version) must carry
+    ``MCP-Protocol-Version`` and ``Mcp-Method``, and ``Mcp-Name`` for
+    ``tools/call``, each equal to its body value. A *legacy* request needs no
+    header, but an ``MCP-Protocol-Version`` it sends must name a served legacy
+    revision. Mirrors ``check_http_headers`` in ``server.rs``.
+    """
+    rid = request["id"]
+    params = request.get("params")
+    version = _meta_version(params)
+
+    if version is _ABSENT:
+        if protocol_version is None or protocol_version in LEGACY_VERSIONS:
+            return None
+        if protocol_version in MODERN_VERSIONS:
+            return _mismatch_body(
+                rid,
+                f"MCP-Protocol-Version '{protocol_version}' names a revision whose "
+                f"requests carry _meta {META_PROTOCOL_VERSION}, and this request does not",
+            )
+        return _unsupported_version_body(rid, protocol_version)
+
+    if protocol_version is None:
+        return _mismatch_body(rid, "MCP-Protocol-Version header is required")
+    if version != protocol_version:
+        return _mismatch_body(
+            rid,
+            f"MCP-Protocol-Version '{protocol_version}' does not match "
+            f"_meta {META_PROTOCOL_VERSION} in the body",
+        )
+    if mcp_method is None:
+        return _mismatch_body(rid, "Mcp-Method header is required")
+    if mcp_method != request["method"]:
+        return _mismatch_body(
+            rid, f"Mcp-Method '{mcp_method}' does not match body method '{request['method']}'"
+        )
+    if request["method"] == "tools/call":
+        body_name = params.get("name") if isinstance(params, dict) else None
+        if mcp_name is None:
+            return _mismatch_body(rid, "Mcp-Name header is required for tools/call")
+        if decode_header_value(mcp_name) != body_name:
+            return _mismatch_body(
+                rid, f"Mcp-Name '{mcp_name}' does not match body name '{body_name or ''}'"
+            )
+    return None
+
+
+def _status_for(request: Any, response: Any) -> int:
+    """The HTTP status for an engine response, from the request and the error code.
+
+    Only era-validation failures are not ``200``: ``-32022`` and a malformed
+    modern ``_meta`` are ``400``, and an unknown method in a modern request is
+    ``404``. A tool's own error stays ``200``, because a dual-era client
+    probing with a call reads any ``4xx`` without a recognised modern error as
+    proof of a legacy server. Mirrors the status ``McpServer::dispatch``
+    returns in ``server.rs``.
+    """
+    if not isinstance(request, dict) or not isinstance(response, dict):
+        return 200
+    error = response.get("error")
+    if not isinstance(error, dict) or request.get("method") == "initialize":
+        return 200
+    params = request.get("params")
+    version = _meta_version(params)
+    if version is _ABSENT:
+        return 200
+    code = error.get("code")
+    if code == UNSUPPORTED_PROTOCOL_VERSION:
+        return 400
+    if code == METHOD_NOT_FOUND:
+        return 404
+    if code == INVALID_PARAMS:
+        meta = params["_meta"]
+        if not isinstance(version, str) or not isinstance(meta.get(META_CLIENT_CAPABILITIES), dict):
+            return 400
+    return 200
 
 
 class McpServer:
@@ -42,18 +229,40 @@ class McpServer:
         try:
             request = json.loads(raw)
         except json.JSONDecodeError:
-            return json.dumps(
-                {"jsonrpc": "2.0", "id": None,
-                 "error": {"code": -32700, "message": "Parse error"}}
-            )
-        if (
-            isinstance(request, dict)
-            and request.get("jsonrpc") == "2.0"
-            and isinstance(request.get("method"), str)
-            and "id" not in request
-        ):
+            return json.dumps(_PARSE_ERROR)
+        if _is_notification(request):
             return None
         return json.dumps(self.handle(request))
+
+    def handle_http(
+        self,
+        raw: str,
+        *,
+        protocol_version: str | None = None,
+        mcp_method: str | None = None,
+        mcp_name: str | None = None,
+    ) -> tuple[int, str | None]:
+        """Handle one POST body of the Streamable HTTP transport.
+
+        Returns ``(status, body)``; a ``None`` body is a notification, answered
+        ``202`` with nothing. The header arguments are the values of
+        ``MCP-Protocol-Version``, ``Mcp-Method`` and ``Mcp-Name``. The rules
+        are those of ``McpServer::handle_http`` in the Rust crate: a modern
+        request without matching headers is ``400`` with ``-32020``, a legacy
+        one needs none, and the status of the response follows the era rules.
+        """
+        try:
+            request = json.loads(raw)
+        except json.JSONDecodeError:
+            return 200, json.dumps(_PARSE_ERROR)
+        if _is_notification(request):
+            return 202, None
+        if isinstance(request, dict) and "id" in request and isinstance(request.get("method"), str):
+            rejection = _header_rejection(request, protocol_version, mcp_method, mcp_name)
+            if rejection is not None:
+                return 400, rejection
+        response = self.handle(request)
+        return _status_for(request, response), json.dumps(response)
 
 
 def serve_stdio(server: McpServer | None = None) -> None:
@@ -70,22 +279,17 @@ def serve_stdio(server: McpServer | None = None) -> None:
         sys.stdout.flush()
 
 
-def serve_http(
-    server: McpServer | None = None,
+def _build_http_server(
+    server: McpServer,
     *,
-    host: str = "127.0.0.1",
-    port: int = 3100,
-    token: str | None = None,
-    require_auth: bool = True,
-) -> None:
-    """Serve MCP over HTTP (JSON-RPC 2.0 on POST /).
-
-    Auth is on by default: requests must carry ``Authorization: Bearer <token>``.
-    Set ``require_auth=False`` only behind a trusted network boundary.
-    """
+    host: str,
+    port: int,
+    token: str | None,
+    require_auth: bool,
+    allowed_origin: str,
+) -> Any:
+    """Bind the HTTP server without starting it. Split out so tests can pick port 0."""
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-
-    server = server or McpServer()
 
     if require_auth and not token:
         raise ValueError(
@@ -96,12 +300,26 @@ def serve_http(
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
-        def _send(self, code: int, body: bytes, ctype: str = "application/json") -> None:
+        def _send(
+            self,
+            code: int,
+            body: bytes = b"",
+            *,
+            ctype: str | None = "application/json",
+            headers: tuple[tuple[str, str], ...] = (),
+            cors: bool = False,
+        ) -> None:
             self.send_response(code)
-            self.send_header("Content-Type", ctype)
+            if body and ctype:
+                self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
+            if cors:
+                self.send_header("Access-Control-Allow-Origin", allowed_origin)
+            for name, value in headers:
+                self.send_header(name, value)
             self.end_headers()
-            self.wfile.write(body)
+            if self.command != "HEAD":
+                self.wfile.write(body)
 
         def _authorized(self) -> bool:
             if not require_auth:
@@ -113,27 +331,95 @@ def serve_http(
             # Constant-time compare to avoid leaking the token via timing.
             return hmac.compare_digest(header[len(prefix):], token or "")
 
-        def do_POST(self) -> None:
+        def _handle(self) -> None:
+            """Every method comes through here; the order is the contract.
+
+            ``Origin`` first (a present, disallowed origin is ``403`` whatever
+            the path or credentials: the DNS-rebinding defence), then the
+            path, the CORS preflight, the method (only ``POST`` is served on
+            the MCP endpoint), authentication, and last the body. Same order as
+            ``route`` in the Rust binary.
+            """
+            if not origin_allowed(self.headers.get("Origin"), allowed_origin):
+                self._send(403, b'{"error":"origin not allowed"}')
+                return
+            if self.path == "/health":
+                self._send(200, b'{"status":"ok"}')
+                return
+            if self.path not in ("/mcp", "/"):
+                self._send(404, b"Not Found", ctype="text/plain")
+                return
+            if self.command == "OPTIONS":
+                self._send(
+                    204,
+                    cors=True,
+                    headers=(
+                        ("Access-Control-Allow-Methods", "POST, OPTIONS"),
+                        (
+                            "Access-Control-Allow-Headers",
+                            "Authorization, Content-Type, MCP-Protocol-Version, Mcp-Method, Mcp-Name",
+                        ),
+                    ),
+                )
+                return
+            if self.command != "POST":
+                # No stream to open and no session to end; `Allow` is
+                # required on a 405.
+                self._send(
+                    405, b"Method Not Allowed", ctype="text/plain",
+                    headers=(("Allow", "POST, OPTIONS"),),
+                )
+                return
             if not self._authorized():
-                self._send(401, b'{"error":"unauthorized"}')
+                self._send(401, b'{"error":"unauthorized"}', cors=True)
                 return
             length = int(self.headers.get("Content-Length", 0))
             raw = self.rfile.read(length).decode("utf-8", "replace")
-            resp = server.handle_raw(raw)
-            if resp is None:
-                # A notification gets no JSON-RPC reply; the MCP HTTP
-                # transport answers it with 202 Accepted and an empty body.
-                self._send(202, b"")
-                return
-            self._send(200, resp.encode())
+            status, body = server.handle_http(
+                raw,
+                protocol_version=self.headers.get("MCP-Protocol-Version"),
+                mcp_method=self.headers.get("Mcp-Method"),
+                mcp_name=self.headers.get("Mcp-Name"),
+            )
+            # A notification gets no JSON-RPC reply; the MCP HTTP transport
+            # answers it with 202 Accepted and an empty body.
+            self._send(status, (body or "").encode(), cors=True)
 
-        def do_GET(self) -> None:
-            self._send(200, b'{"status":"ok","service":"vedaksha-mcp"}')
+        do_GET = do_POST = do_OPTIONS = do_DELETE = do_PUT = do_PATCH = do_HEAD = _handle
 
         def log_message(self, *args: Any) -> None:  # silence default logging
             pass
 
-    httpd = ThreadingHTTPServer((host, port), Handler)
+    return ThreadingHTTPServer((host, port), Handler)
+
+
+def serve_http(
+    server: McpServer | None = None,
+    *,
+    host: str = "127.0.0.1",
+    port: int = 3100,
+    token: str | None = None,
+    require_auth: bool = True,
+    allowed_origin: str = "*",
+) -> None:
+    """Serve MCP over HTTP (JSON-RPC 2.0 on POST ``/mcp`` or ``/``).
+
+    Auth is on by default: requests must carry ``Authorization: Bearer <token>``.
+    Set ``require_auth=False`` only behind a trusted network boundary.
+
+    A request whose ``Origin`` header does not match ``allowed_origin`` is
+    refused with ``403`` (``*``, the default, allows every origin; a request
+    with no ``Origin`` is never refused for it). ``GET`` and ``DELETE`` on the
+    MCP endpoint answer ``405``; ``/health`` stays open.
+    """
+    httpd = _build_http_server(
+        server or McpServer(),
+        host=host,
+        port=port,
+        token=token,
+        require_auth=require_auth,
+        allowed_origin=allowed_origin,
+    )
     auth_state = "auth required" if require_auth else "AUTH DISABLED"
     print(f"vedaksha-mcp HTTP on http://{host}:{port}  ({auth_state})", file=sys.stderr)
     try:
