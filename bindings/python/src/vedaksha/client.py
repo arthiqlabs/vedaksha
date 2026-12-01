@@ -57,12 +57,32 @@ class Vedaksha:
         The engine wraps a tool's result as a JSON string inside
         ``content[0].text``; this decodes that inner payload for you.
         """
+        import json
+
         result = self._rpc("tools/call", {"name": name, "arguments": arguments})
         content = result.get("content", [])
-        if content and content[0].get("type") == "text":
-            import json
-
-            return json.loads(content[0]["text"])
+        text = content[0].get("text") if content and content[0].get("type") == "text" else None
+        if result.get("isError"):
+            # A tool that refuses answers with a result marked isError whose
+            # text is the error as JSON (MCP tool execution error). Raise it
+            # as the same ToolError a JSON-RPC -32602 refusal raised before
+            # 11.2.0, so callers branching on code and data keep working.
+            try:
+                err = json.loads(text) if text is not None else {}
+            except ValueError:
+                err = {"message": text}
+            if not isinstance(err, dict):
+                err = {"message": str(err)}
+            raise ToolError(
+                -32602,
+                str(err.get("message", "tool refused the call")),
+                {
+                    "error_code": err.get("error_code"),
+                    "suggested_action": err.get("suggested_action"),
+                },
+            )
+        if text is not None:
+            return json.loads(text)
         return result
 
     # -- convenience wrappers for the common tools --------------------------

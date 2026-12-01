@@ -1557,6 +1557,19 @@ mod tests {
             assert!(out["moment"]["jd_sunrise"].as_f64().unwrap() < 2_461_338.0);
         }
 
+        /// The refusal a `tools/call` response carries, if any. Since 11.2.0
+        /// a tool that refuses answers with a result marked `isError` whose
+        /// text is the error as JSON; a JSON-RPC `error` would mean the call
+        /// never reached the tool, which none of these tests expect.
+        fn tool_refusal(response: &serde_json::Value) -> Option<serde_json::Value> {
+            assert!(response["error"].is_null(), "protocol error: {response}");
+            if response["result"]["isError"] != true {
+                return None;
+            }
+            let text = response["result"]["content"][0]["text"].as_str().unwrap();
+            Some(serde_json::from_str(text).unwrap())
+        }
+
         /// Shadbala is defined on sidereal positions: `Tropical` (under either
         /// spelling) is refused in the MCP tool's words, and every sidereal
         /// system is not.
@@ -1574,9 +1587,10 @@ mod tests {
                 });
                 let response: serde_json::Value =
                     serde_json::from_str(&server.handle_request(&request.to_string())).unwrap();
-                assert_eq!(response["error"]["data"]["error_code"], "INVALID_PARAMETER");
+                let refusal = tool_refusal(&response).expect("MCP accepted Tropical");
+                assert_eq!(refusal["error_code"], "INVALID_PARAMETER");
                 assert_eq!(
-                    response["error"]["message"].as_str().unwrap(),
+                    refusal["message"].as_str().unwrap(),
                     wasm,
                     "{name}: the surfaces refuse in different words"
                 );
@@ -1636,12 +1650,14 @@ mod tests {
                 });
                 let response: serde_json::Value =
                     serde_json::from_str(&server.handle_request(&request.to_string())).unwrap();
+                let refusal = tool_refusal(&response);
                 match wasm {
-                    Ok(_) => assert!(response["error"].is_null(), "{a}: MCP refused {response}"),
+                    Ok(_) => assert!(refusal.is_none(), "{a}: MCP refused {response}"),
                     Err(e) => {
                         refusals += 1;
+                        let refusal = refusal.unwrap_or_else(|| panic!("{a}: MCP accepted"));
                         assert_eq!(
-                            response["error"]["message"].as_str(),
+                            refusal["message"].as_str(),
                             Some(e.as_str()),
                             "{a}: the surfaces refuse differently"
                         );
@@ -1671,11 +1687,13 @@ mod tests {
                 });
                 let response: serde_json::Value =
                     serde_json::from_str(&server.handle_request(&request.to_string())).unwrap();
+                let refusal = tool_refusal(&response);
                 match wasm {
-                    Ok(_) => assert!(response["error"].is_null(), "{jd}: MCP refused {response}"),
+                    Ok(_) => assert!(refusal.is_none(), "{jd}: MCP refused {response}"),
                     Err(e) => {
-                        assert_eq!(response["error"]["data"]["error_code"], "DATE_OUT_OF_RANGE");
-                        assert_eq!(response["error"]["message"].as_str().unwrap(), e, "{jd}");
+                        let refusal = refusal.unwrap_or_else(|| panic!("{jd}: MCP accepted"));
+                        assert_eq!(refusal["error_code"], "DATE_OUT_OF_RANGE");
+                        assert_eq!(refusal["message"].as_str().unwrap(), e, "{jd}");
                     }
                 }
             }
