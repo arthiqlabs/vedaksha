@@ -100,8 +100,23 @@ def decode_header_value(raw: str) -> str | None:
     if not (wrapped and len(raw) >= len(opening) + len(closing)):
         return raw
     payload = raw[len(opening):-len(closing)]
+    # The shape is checked here, not left to the standard library: what
+    # base64.b64decode(validate=True) accepts differs across Python
+    # versions (3.11 accepts excess padding that later versions refuse).
+    # Same rule as the Rust transport's base64_decode: data characters from
+    # the standard alphabet, a final group of 0, 2 or 3 of them, and `=`
+    # only at the end, no more of it than completes that group.
+    data = payload.rstrip("=")
+    padding = len(payload) - len(data)
+    leftover = len(data) % 4
+    if (
+        not re.fullmatch(r"[A-Za-z0-9+/]*", data)
+        or leftover == 1
+        or padding > (4 - leftover) % 4
+    ):
+        return None
     try:
-        padded = payload + "=" * (-len(payload) % 4)
+        padded = data + "=" * (-len(data) % 4)
         return base64.b64decode(padded, validate=True).decode("utf-8")
     except (binascii.Error, ValueError):
         return None
