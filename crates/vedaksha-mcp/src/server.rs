@@ -210,6 +210,9 @@ impl McpServer {
     /// * A **legacy** request needs no header, because earlier revisions never
     ///   sent `Mcp-Method`; but an `MCP-Protocol-Version` it does send must
     ///   name a legacy revision this server serves, or the answer is `400`.
+    ///   So does a modern-form request naming a legacy revision in `_meta`
+    ///   (see [`protocol::names_legacy_version`]), except that its header, when
+    ///   sent, must equal the `_meta` value.
     /// * The status of the response follows the era rules: `400` for an
     ///   unsupported version or a malformed modern `_meta`, `404` for a modern
     ///   request naming an unknown method, `200` for everything else. A tool's
@@ -250,6 +253,14 @@ impl McpServer {
         }
         match request.params.as_ref().and_then(protocol::modern_marker) {
             None => (self.dispatch_legacy(request), 200),
+            // The error for an unsupported version offers every revision
+            // served, the legacy ones included, so a client may retry with one
+            // of them. Refusing that retry with the same error would loop, so
+            // a legacy revision named in `_meta` is served as that revision
+            // serves it. See `protocol::names_legacy_version`.
+            Some(version) if protocol::names_legacy_version(version) => {
+                (self.dispatch_legacy(request), 200)
+            }
             Some(version) => self.dispatch_modern(request, version),
         }
     }
@@ -2121,6 +2132,19 @@ fn check_http_headers(request: &JsonRpcRequest, headers: &HttpHeaders<'_>) -> Op
         };
     };
 
+    // A legacy revision named in `_meta` is served as that revision serves
+    // it (see `dispatch`), so it needs none of the modern-only headers. A
+    // header it does send must still agree with the body, which is the rule
+    // the transport states for a version declared in `_meta`.
+    if protocol::names_legacy_version(version) {
+        return match (headers.protocol_version, version.as_str()) {
+            (Some(sent), Some(named)) if sent != named => Some(header_mismatch(&format!(
+                "MCP-Protocol-Version '{sent}' does not match _meta {} in the body",
+                protocol::META_PROTOCOL_VERSION
+            ))),
+            _ => None,
+        };
+    }
     // An unsupported revision is answered -32022 before its headers are
     // judged: the header rules are this revision's, a later one may differ,
     // and -32022 is the answer the spec tells a client to recover from.
@@ -4434,9 +4458,11 @@ mod dual_era_tests {
 
     #[test]
     fn an_unsupported_modern_version_is_error_32022_listing_what_is_served() {
-        // A future revision, an unknown one, and a legacy one: a legacy
-        // revision never carries per-request `_meta`.
-        for requested in ["2027-01-01", "1900-01-01", "2025-11-25"] {
+        // A future revision, an unknown one, and one this server once
+        // negotiated down to but does not list (`2025-03-26`). A listed legacy
+        // revision is not here: it is served, see
+        // `every_version_the_unsupported_error_offers_is_then_served`.
+        for requested in ["2027-01-01", "1900-01-01", "2025-03-26"] {
             let resp = rpc(&modern_with_version("tools/list", requested));
             assert!(resp.get("result").is_none(), "{resp}");
             assert_eq!(resp["id"], 1);
@@ -4461,6 +4487,125 @@ mod dual_era_tests {
             "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": "1900-01-01"}},
         }));
         assert_eq!(resp["error"]["code"], -32022);
+    }
+
+    /// The request form `modern_with_version` builds, as `tools/call` for a
+    /// tool that exists and whose arguments are valid.
+    fn natal_call_naming(version: &str) -> Value {
+        let mut call = natal_call(true);
+        call["params"]["_meta"] = meta(version);
+        call
+    }
+
+    #[test]
+    fn every_version_the_unsupported_error_offers_is_then_served() {
+        // The retry the spec tells a client to make: take a version from
+        // `data.supported` and resend the same request. None of them may come
+        // back as -32022 again, or the client loops.
+        let supported =
+            rpc(&modern_with_version("tools/list", "1900-01-01"))["error"]["data"]["supported"]
+                .clone();
+        let supported: Vec<String> = serde_json::from_value(supported).unwrap();
+        assert_eq!(supported, protocol::supported_versions());
+        assert!(
+            supported.len() > protocol::MODERN_VERSIONS.len(),
+            "the premise: the list names legacy revisions as well"
+        );
+        for v in &supported {
+            for (request, name) in [
+                (modern_with_version("tools/list", v), None),
+                (natal_call_naming(v), Some("compute_natal_chart")),
+            ] {
+                // As a bare JSON-RPC message (stdio).
+                let resp = rpc(&request);
+                assert!(resp.get("error").is_none(), "{v}: {resp}");
+                assert!(resp["result"].is_object(), "{v}: {resp}");
+
+                // Over HTTP, with the headers a client that names `v` sends.
+                let method = request["method"].as_str().unwrap();
+                let headers = HttpHeaders {
+                    protocol_version: Some(v),
+                    mcp_method: Some(method),
+                    mcp_name: name,
+                };
+                let (status, body) = http(&request, &headers);
+                assert_eq!(status, 200, "{v}: {body}");
+                assert!(body.get("error").is_none(), "{v}: {body}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_legacy_version_in_meta_is_served_in_that_revisions_shape() {
+        for v in protocol::LEGACY_VERSIONS {
+            // No `clientCapabilities`: that field is this revision's, and a
+            // legacy revision does not require it.
+            let list = rpc(&json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/list",
+                "params": {"_meta": {protocol::META_PROTOCOL_VERSION: v}},
+            }));
+            assert_eq!(
+                list["result"]
+                    .as_object()
+                    .unwrap()
+                    .keys()
+                    .collect::<Vec<_>>(),
+                ["tools"],
+                "{v}: no modern field may appear: {list}"
+            );
+            let call = rpc(&natal_call_naming(v));
+            let result = call["result"].as_object().unwrap();
+            for modern_field in ["resultType", "ttlMs", "cacheScope", "_meta"] {
+                assert!(!result.contains_key(modern_field), "{v}: {modern_field}");
+            }
+            // The methods of that revision, not this one: `ping` exists.
+            let ping = rpc(&json!({
+                "jsonrpc": "2.0", "id": 1, "method": "ping",
+                "params": {"_meta": meta(v)},
+            }));
+            assert_eq!(ping["result"], json!({}), "{v}");
+        }
+    }
+
+    #[test]
+    fn a_legacy_version_in_meta_over_http_is_never_a_4xx_for_the_modern_rules() {
+        let list = modern_with_version("tools/list", "2025-11-25");
+        // No `Mcp-Method`, no header at all: a legacy revision sent none.
+        for headers in [
+            HttpHeaders::default(),
+            HttpHeaders {
+                protocol_version: Some("2025-11-25"),
+                ..HttpHeaders::default()
+            },
+        ] {
+            assert_eq!(http(&list, &headers).0, 200);
+        }
+        // An unknown method is a 200 JSON-RPC error here, as in the legacy era.
+        let unknown = modern_with_version("no/such", "2025-11-25");
+        let (status, body) = http(&unknown, &HttpHeaders::default());
+        assert_eq!(
+            (status, &body["error"]["code"]),
+            (200, &json!(METHOD_NOT_FOUND))
+        );
+        // Nor is the absence of `clientCapabilities`.
+        let mut bare = modern_with_version("tools/list", "2025-11-25");
+        bare["params"]["_meta"] = json!({protocol::META_PROTOCOL_VERSION: "2025-11-25"});
+        assert_eq!(http(&bare, &HttpHeaders::default()).0, 200);
+    }
+
+    #[test]
+    fn a_header_that_disagrees_with_a_legacy_version_in_meta_is_400_header_mismatch() {
+        let list = modern_with_version("tools/list", "2025-11-25");
+        for sent in ["2025-06-18", MODERN, "1900-01-01"] {
+            let headers = HttpHeaders {
+                protocol_version: Some(sent),
+                mcp_method: Some("tools/list"),
+                mcp_name: None,
+            };
+            let (status, body) = http(&list, &headers);
+            assert_eq!(status, 400, "{sent}");
+            assert_eq!(body["error"]["code"], HEADER_MISMATCH, "{sent}");
+        }
     }
 
     #[test]

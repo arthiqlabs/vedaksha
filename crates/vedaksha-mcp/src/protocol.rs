@@ -11,7 +11,9 @@
 //! **modern**: it is served statelessly, according to the revision it names. A
 //! request without that key is **legacy**: it is served as the earlier
 //! initialize-based revisions expect, and the server never requires an
-//! `initialize` first, because the dispatcher holds no session.
+//! `initialize` first, because the dispatcher holds no session. A request that
+//! carries the key with the name of a legacy revision is served as that
+//! revision serves it ([`names_legacy_version`]).
 //!
 //! The list holds the revisions whose rules this server meets:
 //!
@@ -93,13 +95,32 @@ pub fn negotiate_legacy(requested: Option<&str>) -> &'static str {
 
 /// The `_meta` protocol-version value of a request's `params`, if present.
 ///
-/// A request is modern when the key is present, whatever its value. A request
-/// naming a revision this server does not serve has to be recognised as modern
-/// so that it is refused with `UnsupportedProtocolVersionError` and not served
-/// as legacy.
+/// A request carrying the key is in the modern form, whatever its value. A
+/// request naming a revision this server does not serve has to be recognised
+/// as modern so that it is refused with `UnsupportedProtocolVersionError` and
+/// not served as legacy. What the value then selects is in
+/// [`names_legacy_version`].
 #[must_use]
 pub fn modern_marker(params: &Value) -> Option<&Value> {
     params.get("_meta")?.get(META_PROTOCOL_VERSION)
+}
+
+/// Whether a `_meta` protocol-version value names a legacy revision this server
+/// serves.
+///
+/// The unsupported-version error lists every revision served, as the
+/// versioning page requires ("listing the versions it does support") and as its
+/// own example does (`["2026-07-28", "2025-11-25"]`), and tells the client to
+/// "select a mutually supported version from the `supported` list and retry".
+/// A client that retries the same request form with a legacy revision from that
+/// list must not get the same error back, so such a request is served by the
+/// rules of the revision it names: statelessly, with that revision's result
+/// shape and none of the modern fields. The compatibility matrix says it of a
+/// dual-era server: "The server serves the client statelessly according to that
+/// version."
+#[must_use]
+pub fn names_legacy_version(value: &Value) -> bool {
+    value.as_str().is_some_and(|v| LEGACY_VERSIONS.contains(&v))
 }
 
 /// Decode an HTTP header value that a client may have wrapped in the

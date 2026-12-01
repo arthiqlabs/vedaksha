@@ -209,6 +209,50 @@ def test_modern_error_statuses_through_http_match_the_rust_binary(server: McpSer
     assert (status, body["error"]["code"]) == (200, -32602)
 
 
+def test_every_version_the_unsupported_error_offers_is_then_served(server: McpServer) -> None:
+    # The retry the spec tells a client to make: take a version from
+    # `data.supported` and resend the same request. None may come back -32022
+    # again, or the client loops. The same loop as the Rust test of this name.
+    refused = _modern("tools/list")
+    refused["params"]["_meta"]["io.modelcontextprotocol/protocolVersion"] = "1900-01-01"
+    status, body = _http(server, refused, protocol_version="1900-01-01", mcp_method="tools/list")
+    assert body is not None and status == 400
+    supported = body["error"]["data"]["supported"]
+    assert len(supported) > 1, "the premise: the list names legacy revisions as well"
+    for version in supported:
+        for method, params, name in [
+            ("tools/list", {}, None),
+            ("tools/call", {"name": "compute_natal_chart", "arguments": {
+                "julian_day": 2451545.0, "latitude": 28.6, "longitude": 77.2}},
+             "compute_natal_chart"),
+        ]:
+            request = _modern(method, **params)
+            request["params"]["_meta"]["io.modelcontextprotocol/protocolVersion"] = version
+            status, body = _http(
+                server, request, protocol_version=version, mcp_method=method, mcp_name=name
+            )
+            assert status == 200, (version, method, body)
+            assert body is not None and "error" not in body, (version, method, body)
+            # Over stdio, with no headers at all.
+            raw = json.loads(server.handle_raw(json.dumps(request)))
+            assert "error" not in raw, (version, method, raw)
+
+
+def test_a_legacy_version_in_meta_is_served_in_that_revisions_shape(server: McpServer) -> None:
+    from vedaksha.mcp.server import LEGACY_VERSIONS
+
+    for version in LEGACY_VERSIONS:
+        request = {"jsonrpc": "2.0", "id": 1, "method": "tools/list",
+                   "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": version}}}
+        status, body = _http(server, request)
+        assert status == 200 and body is not None
+        assert list(body["result"]) == ["tools"], version
+        # `ping` is a method of that revision, not of the modern one.
+        ping = dict(request, method="ping")
+        status, body = _http(server, ping)
+        assert (status, body["result"]) == (200, {}), version  # type: ignore[index]
+
+
 def test_modern_request_without_headers_is_refused_before_the_engine(server: McpServer) -> None:
     status, body = _http(server, _modern("tools/list"))
     assert body is not None

@@ -105,6 +105,11 @@ def _meta_version(params: Any) -> Any:
     return _ABSENT
 
 
+def _names_legacy_version(version: Any) -> bool:
+    """Whether a ``_meta`` version names a legacy revision this server serves."""
+    return isinstance(version, str) and version in LEGACY_VERSIONS
+
+
 def _is_notification(request: Any) -> bool:
     """A valid JSON-RPC 2.0 notification: ``jsonrpc`` 2.0, a string ``method``, no ``id``."""
     return (
@@ -147,7 +152,10 @@ def _header_rejection(
     ``MCP-Protocol-Version`` and ``Mcp-Method``, and ``Mcp-Name`` for
     ``tools/call``, each equal to its body value. A *legacy* request needs no
     header, but an ``MCP-Protocol-Version`` it sends must name a served legacy
-    revision. Mirrors ``check_http_headers`` in ``server.rs``.
+    revision. A request that carries the ``_meta`` version but names a legacy
+    revision is served as that revision serves it, so it needs none of those
+    headers; the one it sends must equal the ``_meta`` value. Mirrors
+    ``check_http_headers`` in ``server.rs``.
     """
     rid = request["id"]
     params = request.get("params")
@@ -166,6 +174,17 @@ def _header_rejection(
             )
         return _unsupported_version_body(rid, protocol_version)
 
+    # The unsupported-version error offers the legacy revisions too, so a
+    # request retried with one of them is served as that revision serves it
+    # (`names_legacy_version` in protocol.rs).
+    if _names_legacy_version(version):
+        if protocol_version is not None and protocol_version != version:
+            return _mismatch_body(
+                rid,
+                f"MCP-Protocol-Version '{protocol_version}' does not match "
+                f"_meta {META_PROTOCOL_VERSION} in the body",
+            )
+        return None
     # An unsupported revision is answered -32022 before its headers are judged,
     # as in check_http_headers.
     if isinstance(version, str) and version not in MODERN_VERSIONS:
@@ -200,7 +219,9 @@ def _status_for(request: Any, response: Any) -> int:
 
     Only era-validation failures are not ``200``: ``-32022`` and a malformed
     modern ``_meta`` are ``400``, and an unknown method in a modern request is
-    ``404``. A tool's own error stays ``200``, because a dual-era client
+    ``404``. A request naming a legacy revision in ``_meta`` is served as that
+    revision serves it, so it is always ``200``. A tool's own error stays
+    ``200``, because a dual-era client
     probing with a call reads any ``4xx`` without a recognised modern error as
     proof of a legacy server. Mirrors the status ``McpServer::dispatch``
     returns in ``server.rs``.
@@ -212,7 +233,7 @@ def _status_for(request: Any, response: Any) -> int:
         return 200
     params = request.get("params")
     version = _meta_version(params)
-    if version is _ABSENT:
+    if version is _ABSENT or _names_legacy_version(version):
         return 200
     code = error.get("code")
     if code == UNSUPPORTED_PROTOCOL_VERSION:

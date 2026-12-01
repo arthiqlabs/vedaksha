@@ -341,6 +341,57 @@ def test_unparseable_bodies_keep_answering_a_parse_error() -> None:
     assert body is not None and json.loads(body)["error"]["code"] == -32700
 
 
+# -- A legacy revision named in `_meta` --------------------------------------
+#
+# The unsupported-version error offers every served revision, so a client may
+# retry the same request form with a legacy one. It is served as that revision
+# serves it; the mirror of `a_legacy_version_in_meta_*` in server.rs.
+
+
+def _naming(version: str, method: str = "tools/list", **params: Any) -> dict[str, Any]:
+    # No `clientCapabilities`: that field is the modern revision's.
+    meta = {"io.modelcontextprotocol/protocolVersion": version}
+    return {"jsonrpc": "2.0", "id": 3, "method": method, "params": {**params, "_meta": meta}}
+
+
+@pytest.mark.parametrize("version", LEGACY_VERSIONS)
+def test_a_legacy_version_in_meta_needs_no_modern_header(version: str) -> None:
+    request = _naming(version)
+    assert _header_rejection(request, None, None, None) is None
+    assert _header_rejection(request, version, None, None) is None
+    # Headers a modern client would add are not required and not judged.
+    assert _header_rejection(request, version, "other/thing", "x") is None
+
+
+@pytest.mark.parametrize("version", LEGACY_VERSIONS)
+def test_a_header_that_disagrees_with_a_legacy_version_in_meta_is_header_mismatch(
+    version: str,
+) -> None:
+    other = next(v for v in SUPPORTED_VERSIONS if v != version)
+    for sent in (other, "1900-01-01"):
+        body = _header_rejection(_naming(version), sent, "tools/list", None)
+        assert body is not None, sent
+        error = json.loads(body)["error"]
+        assert error["code"] == -32020, sent
+        assert json.loads(body)["id"] == 3
+
+
+@pytest.mark.parametrize("version", LEGACY_VERSIONS)
+def test_a_legacy_version_in_meta_is_never_a_4xx_for_the_modern_rules(version: str) -> None:
+    for code in (-32601, -32602, -32022):
+        assert _status_for(_naming(version), _error(code)) == 200, code
+    with running() as (port, engine):
+        status, _, _ = send(port, "POST", headers=AUTH, body=_naming(version))
+        assert status == 200
+        assert len(engine.calls) == 1
+        # A header that disagrees is refused before the engine sees it.
+        wrong = {**AUTH, "MCP-Protocol-Version": MODERN, "Mcp-Method": "tools/list"}
+        status, _, data = send(port, "POST", headers=wrong, body=_naming(version))
+        assert status == 400
+        assert json.loads(data)["error"]["code"] == -32020
+        assert len(engine.calls) == 1
+
+
 # -- Status mapping --------------------------------------------------------
 
 
