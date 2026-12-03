@@ -74,9 +74,10 @@ fn fit_for_jd(jd: f64) -> Fit {
     }
 }
 
-/// Sparse grid of TDB Julian Dates spanning the validity interval.
-/// Chosen to sample early-, mid-, and late-era behaviour without putting
-/// thousands of HTTP calls on JPL's API.
+/// Sparse grid of TDB Julian Dates from −1000 to +3000 CE. The series'
+/// published validity interval reaches back to −3000, and no point here lies
+/// before −1000. Chosen to sample early-, mid-, and late-era behaviour without
+/// putting thousands of HTTP calls on JPL's API.
 const GRID: &[f64] = &[
     1_355_807.5, // ~−1000 CE (1001 BCE)
     1_500_000.5, // ~ −606 CE (607 BCE)
