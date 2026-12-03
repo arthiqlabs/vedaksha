@@ -1,11 +1,15 @@
-# Unreleased
+# v11.2.0
 
-Internal audit findings, grouped by surface. Several change a value a caller
-reads: the Sanskrit locale strings, the `applying` flag of an aspect, Sun rise
-and set, the cusps of Porphyry and Sripathi at polar latitudes, which transits
-a search returns, and the limits and refusals listed under the MCP server and
-the WebAssembly binding. The version number and the release date are set by the
-release step, which renames this file to `CHANGELOG-vX.Y.Z.md`.
+Minor release of internal audit findings, grouped by surface. Several change a
+value a caller reads: the Sanskrit locale strings, the `applying` flag of an
+aspect, Sun rise and set, the cusps of Porphyry and Sripathi at polar
+latitudes, which transits a search returns, and the limits and refusals listed
+under the MCP server and the WebAssembly binding.
+
+**One change breaks a call form in the Python library.** `call_tool` takes the
+tool name positional-only, so `call_tool(name="compute_houses", ...)` now raises
+`TypeError`. Pass the name first: `call_tool("compute_houses", ...)`. The
+details are under Python library and server.
 
 ## Aspects, transits and returns (`vedaksha-astro`)
 

@@ -26,7 +26,7 @@ The same engine ships as a Python package ([`vedaksha`](https://pypi.org/project
 
 ## Links
 
-[Repository and full README](https://github.com/arthiqlabs/vedaksha) · [Website](https://vedaksha.net) · [Accuracy evidence](https://vedaksha.net/accuracy) · [Changelog for v11.1.0](https://github.com/arthiqlabs/vedaksha/blob/main/CHANGELOG-v11.1.0.md)
+[Repository and full README](https://github.com/arthiqlabs/vedaksha) · [Website](https://vedaksha.net) · [Accuracy evidence](https://vedaksha.net/accuracy) · [Changelog for v11.2.0](https://github.com/arthiqlabs/vedaksha/blob/main/CHANGELOG-v11.2.0.md)
 
 ## Licence
 
