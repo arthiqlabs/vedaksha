@@ -76,6 +76,9 @@ fn planet_longitude_accuracy() {
     let spk = SpkReader::open(&bsp).expect("failed to open DE440s");
     let ana = AnalyticalProvider::new();
     let dates = test_dates();
+    // Successful SPK-vs-analytical comparisons. A provider error panics, but a
+    // loop that quietly compared nothing must fail too, so the count is asserted.
+    let mut compared = 0_usize;
 
     let planets = [
         Body::Mercury,
@@ -97,23 +100,22 @@ fn planet_longitude_accuracy() {
         for &jd in &dates {
             let spk_pos = match coordinates::apparent_position(&spk, body, jd) {
                 Ok(p) => p,
-                Err(e) => {
-                    eprintln!("  JD {jd:.1}: SpkReader error: {e}");
-                    continue;
-                }
+                Err(e) => panic!(
+                    "JD {jd:.1}: SpkReader error: {e} (every test date lies inside both providers' ranges, so an error is a failure, not a skip)"
+                ),
             };
             let ana_pos = match coordinates::apparent_position(&ana, body, jd) {
                 Ok(p) => p,
-                Err(e) => {
-                    eprintln!("  JD {jd:.1}: AnalyticalProvider error: {e}");
-                    continue;
-                }
+                Err(e) => panic!(
+                    "JD {jd:.1}: AnalyticalProvider error: {e} (every test date lies inside both providers' ranges, so an error is a failure, not a skip)"
+                ),
             };
 
             let spk_lon = spk_pos.ecliptic.longitude.to_degrees();
             let ana_lon = ana_pos.ecliptic.longitude.to_degrees();
             let diff_deg = angular_diff_deg(spk_lon, ana_lon);
             let diff_arcsec = diff_deg * 3600.0;
+            compared += 1;
 
             eprintln!(
                 "  JD {jd:.1}: SPK={spk_lon:10.6}  ANA={ana_lon:10.6}  diff={diff_arcsec:8.2}\"",
@@ -129,6 +131,12 @@ fn planet_longitude_accuracy() {
         eprintln!("  MAX ERROR: {max_arcsec:.2}\" at JD {body_max_jd:.1}");
         max_errors.push((body, max_arcsec, body_max_jd));
     }
+
+    assert_eq!(
+        compared,
+        planets.len() * dates.len(),
+        "every planet and date must have been compared"
+    );
 
     eprintln!("\n=== Planet Longitude Summary ===");
     let mut any_failed = false;
@@ -162,6 +170,9 @@ fn sun_longitude_accuracy() {
     let spk = SpkReader::open(&bsp).expect("failed to open DE440s");
     let ana = AnalyticalProvider::new();
     let dates = test_dates();
+    // Successful SPK-vs-analytical comparisons. A provider error panics, but a
+    // loop that quietly compared nothing must fail too, so the count is asserted.
+    let mut compared = 0_usize;
     let tolerance_deg = arcsec_to_deg(PLANET_TOLERANCE_ARCSEC);
 
     let mut max_err = 0.0_f64;
@@ -171,23 +182,22 @@ fn sun_longitude_accuracy() {
     for &jd in &dates {
         let spk_pos = match coordinates::apparent_position(&spk, Body::Sun, jd) {
             Ok(p) => p,
-            Err(e) => {
-                eprintln!("  JD {jd:.1}: SpkReader error: {e}");
-                continue;
-            }
+            Err(e) => panic!(
+                "JD {jd:.1}: SpkReader error: {e} (every test date lies inside both providers' ranges, so an error is a failure, not a skip)"
+            ),
         };
         let ana_pos = match coordinates::apparent_position(&ana, Body::Sun, jd) {
             Ok(p) => p,
-            Err(e) => {
-                eprintln!("  JD {jd:.1}: AnalyticalProvider error: {e}");
-                continue;
-            }
+            Err(e) => panic!(
+                "JD {jd:.1}: AnalyticalProvider error: {e} (every test date lies inside both providers' ranges, so an error is a failure, not a skip)"
+            ),
         };
 
         let spk_lon = spk_pos.ecliptic.longitude.to_degrees();
         let ana_lon = ana_pos.ecliptic.longitude.to_degrees();
         let diff_deg = angular_diff_deg(spk_lon, ana_lon);
         let diff_arcsec = diff_deg * 3600.0;
+        compared += 1;
 
         eprintln!("  JD {jd:.1}: SPK={spk_lon:10.6}  ANA={ana_lon:10.6}  diff={diff_arcsec:8.2}\"");
 
@@ -196,6 +206,8 @@ fn sun_longitude_accuracy() {
             max_jd = jd;
         }
     }
+
+    assert_eq!(compared, dates.len(), "every date must have been compared");
 
     let max_arcsec = max_err * 3600.0;
     eprintln!("  Sun MAX ERROR: {max_arcsec:.2}\" at JD {max_jd:.1}");
@@ -217,6 +229,9 @@ fn moon_longitude_accuracy() {
     let spk = SpkReader::open(&bsp).expect("failed to open DE440s");
     let ana = AnalyticalProvider::new();
     let dates = test_dates();
+    // Successful SPK-vs-analytical comparisons. A provider error panics, but a
+    // loop that quietly compared nothing must fail too, so the count is asserted.
+    let mut compared = 0_usize;
     let tolerance_deg = arcsec_to_deg(MOON_TOLERANCE_ARCSEC);
 
     let mut max_err = 0.0_f64;
@@ -226,23 +241,22 @@ fn moon_longitude_accuracy() {
     for &jd in &dates {
         let spk_pos = match coordinates::apparent_position(&spk, Body::Moon, jd) {
             Ok(p) => p,
-            Err(e) => {
-                eprintln!("  JD {jd:.1}: SpkReader error: {e}");
-                continue;
-            }
+            Err(e) => panic!(
+                "JD {jd:.1}: SpkReader error: {e} (every test date lies inside both providers' ranges, so an error is a failure, not a skip)"
+            ),
         };
         let ana_pos = match coordinates::apparent_position(&ana, Body::Moon, jd) {
             Ok(p) => p,
-            Err(e) => {
-                eprintln!("  JD {jd:.1}: AnalyticalProvider error: {e}");
-                continue;
-            }
+            Err(e) => panic!(
+                "JD {jd:.1}: AnalyticalProvider error: {e} (every test date lies inside both providers' ranges, so an error is a failure, not a skip)"
+            ),
         };
 
         let spk_lon = spk_pos.ecliptic.longitude.to_degrees();
         let ana_lon = ana_pos.ecliptic.longitude.to_degrees();
         let diff_deg = angular_diff_deg(spk_lon, ana_lon);
         let diff_arcsec = diff_deg * 3600.0;
+        compared += 1;
 
         eprintln!("  JD {jd:.1}: SPK={spk_lon:10.6}  ANA={ana_lon:10.6}  diff={diff_arcsec:8.2}\"");
 
@@ -251,6 +265,8 @@ fn moon_longitude_accuracy() {
             max_jd = jd;
         }
     }
+
+    assert_eq!(compared, dates.len(), "every date must have been compared");
 
     let max_arcsec = max_err * 3600.0;
     eprintln!("  Moon MAX ERROR: {max_arcsec:.2}\" at JD {max_jd:.1}");
@@ -286,7 +302,10 @@ fn moon_nakshatra_boundary() {
     // Scan for dates where SPK Moon is within threshold of a nakshatra boundary
     let mut jd = jd_start;
     while jd <= jd_end {
-        if let Ok(spk_pos) = coordinates::apparent_position(&spk, Body::Moon, jd) {
+        {
+            // The scan lies inside the kernel's range: an error is a failure.
+            let spk_pos = coordinates::apparent_position(&spk, Body::Moon, jd)
+                .unwrap_or_else(|e| panic!("JD {jd:.1}: SpkReader error: {e}"));
             let lon_deg = spk_pos.ecliptic.longitude.to_degrees();
             // Check distance to nearest nakshatra boundary
             let boundary_index = (lon_deg / nakshatra_width).round() as usize;

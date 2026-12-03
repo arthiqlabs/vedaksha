@@ -140,6 +140,9 @@ const POST_1962_MEAN_ARCSEC: f64 = 0.07;
 /// serves; 0.30″ leaves 60 percent over it.
 const PREDICTED_MAX_ARCSEC: f64 = 0.30;
 
+/// Rows in the fixture: 10 bodies times 2,435 dates, measured 2026-12-03.
+const EXPECTED_COMPARISONS: usize = 24_350;
+
 fn body_from_name(name: &str) -> Option<Body> {
     match name {
         "Sun" => Some(Body::Sun),
@@ -199,8 +202,8 @@ fn compare_against_reference() {
     eprintln!(" Vedaksha — Accuracy Report");
     eprintln!("===========================================================================\n");
 
-    let mut total = 0;
-    let mut skipped = 0;
+    let mut total: usize = 0;
+    let mut skipped: usize = 0;
     let mut within_1_arcsec = 0;
     let mut within_10_arcsec = 0;
     let mut within_1_arcmin = 0;
@@ -255,14 +258,12 @@ fn compare_against_reference() {
         };
         let vedaksha_lon = match result {
             Ok(pos) => pos.longitude.to_degrees(),
-            Err(e) => {
-                eprintln!(
-                    "  ERROR: {} at {} (JD {}): {:?}",
-                    dp.body, dp.date, dp.jd, e
-                );
-                skipped += 1;
-                continue;
-            }
+            // A row inside the kernel's range that errors is a regression, not
+            // a row to drop from the statistics.
+            Err(e) => panic!(
+                "provider error for {} at {} (JD {}): {:?}",
+                dp.body, dp.date, dp.jd, e
+            ),
         };
 
         // Compute angular difference (shortest arc)
@@ -434,6 +435,19 @@ fn compare_against_reference() {
             max
         );
     }
+
+    // Every fixture row is compared. Measured: 24,350 compared and 0 skipped
+    // (10 bodies x 2,435 dates, all inside DE440s's range). A row that left the
+    // statistics would leave the maxima, the means and the arcminute check to
+    // the survivors, so the count is asserted rather than printed.
+    assert_eq!(
+        skipped, 0,
+        "{skipped} fixture rows fell outside the kernel's range and were not compared"
+    );
+    assert_eq!(
+        total, EXPECTED_COMPARISONS,
+        "expected every fixture row to be compared"
+    );
 
     // Accuracy is asserted where it is actually attributable to us: the era
     // where ΔT is measured rather than predicted. These bounds are what the

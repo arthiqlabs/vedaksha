@@ -3,7 +3,8 @@
 // SPDX-License-Identifier: BUSL-1.1
 
 //! Tier-1 acceptance: agreement against JPL Horizons (DE441) over a JD
-//! grid spanning −3000 to +3000 CE.
+//! grid spanning −1000 to +3000 CE (astronomical year numbering, where year 0
+//! is 1 BCE; the grid's earliest point is 1001 BCE).
 //!
 //! The test fetches Moon ephemerides from
 //! `https://ssd.jpl.nasa.gov/api/horizons.api` (ecliptic of J2000, km, km/s)
@@ -31,11 +32,14 @@
 //!
 //! The test is intentionally slim (a handful of widely-separated grid
 //! points rather than 10 000) so it is feasible to run interactively.
-//! The grid covers the full validity interval; passing a sparse sample
-//! at this tolerance suffices to demonstrate the implementation's
-//! agreement with DE441 across the whole interval.
+//! The grid runs from −1000 to +3000 CE; the published validity interval
+//! reaches back to −3000, and that earlier stretch has no grid point.
+//! Passing a sparse sample at this tolerance demonstrates agreement with
+//! DE441 across the grid's span.
 
 use std::process::Command;
+
+mod common;
 
 use vedaksha_ephem_core::analytical::elp_mpp02::{Fit, elp_geocentric_with_fit};
 
@@ -74,8 +78,8 @@ fn fit_for_jd(jd: f64) -> Fit {
 /// Chosen to sample early-, mid-, and late-era behaviour without putting
 /// thousands of HTTP calls on JPL's API.
 const GRID: &[f64] = &[
-    1_355_807.5, // ~−3000 CE
-    1_500_000.5, // ~−2607 CE
+    1_355_807.5, // ~−1000 CE (1001 BCE)
+    1_500_000.5, // ~ −606 CE (607 BCE)
     1_700_000.5, // ~  −58 CE
     1_900_000.5, // ~  489 CE
     2_100_000.5, // ~ 1037 CE
@@ -140,14 +144,16 @@ fn fetch_moon_state(jd: f64) -> Option<[f64; 6]> {
 #[ignore = "tier-1: requires network access to JPL Horizons (run with --include-ignored)"]
 #[test]
 fn agrees_with_jpl_horizons_de441() {
-    let mut any_fetched = false;
+    let mut fetched = 0_usize;
+    let mut missing: Vec<f64> = Vec::new();
     let mut failures = Vec::new();
     for &jd in GRID {
         let Some(h) = fetch_moon_state(jd) else {
-            eprintln!("Horizons fetch failed at JD {jd} — skipping this grid point");
+            eprintln!("Horizons fetch failed at JD {jd}");
+            missing.push(jd);
             continue;
         };
-        any_fetched = true;
+        fetched += 1;
         let fit = fit_for_jd(jd);
         let (angle_tol, radial_tol) = tolerance_for_jd(jd);
         let m = elp_geocentric_with_fit(jd, fit);
@@ -169,14 +175,33 @@ fn agrees_with_jpl_horizons_de441() {
             failures.push(format!("JD {jd}: radial {radial:.3} > tol {radial_tol}"));
         }
     }
-    if !any_fetched {
+    if fetched == 0 {
         // JPL Horizons was unreachable from this runner (network timeout or
-        // firewall). Skip rather than fail — the oracle validates our ephemeris
-        // but is an external dependency we do not control.
+        // firewall): no grid point was compared, so there is nothing to pass or
+        // fail on. The oracle is an external dependency we do not control, so
+        // skip rather than fail, unless the run was meant to verify
+        // (`VEDAKSHA_REQUIRE_FIXTURES`, set by the scheduled Full Validation
+        // workflow), where an unreachable oracle is a failure.
+        assert!(
+            !common::fixtures_required(),
+            "VEDAKSHA_REQUIRE_FIXTURES is set, but every Horizons fetch failed; \
+             this run was supposed to verify against JPL Horizons, not skip it"
+        );
         eprintln!(
             "SKIP: agrees_with_jpl_horizons_de441 — all Horizons fetches failed (network unreachable)"
         );
         return;
     }
+    // Some fetches succeeded, so the network is reachable and a partial result
+    // is a defect, not an outage: passing on the points that happened to arrive
+    // would leave whole tolerance buckets (early, mid, late era) unchecked while
+    // reporting agreement over the full grid.
+    assert!(
+        missing.is_empty(),
+        "Horizons answered for {fetched} of {} grid points; no result for JD {missing:?}. \
+         A partial grid does not demonstrate Tier-1 agreement over the whole interval.",
+        GRID.len()
+    );
+    assert_eq!(fetched, GRID.len());
     assert!(failures.is_empty(), "Tier-1 violations: {failures:#?}");
 }

@@ -78,7 +78,19 @@ fn chart_evaluates_moon_only_a_few_times() {
         Body::MeanNode,
         Body::TrueNode,
     ];
-    let _ = apparent_positions(&ana, &bodies, 2_460_676.5);
+    let results = apparent_positions(&ana, &bodies, 2_460_676.5);
+
+    // The count below is only evidence of a cheap chart if the chart was
+    // computed: a call that failed early would leave it low, or zero, and pass
+    // an upper bound. Every body here has an analytical theory.
+    assert_eq!(results.len(), bodies.len(), "one entry per requested body");
+    for (body, result) in &results {
+        assert!(
+            result.is_ok(),
+            "{body:?} failed: {:?}",
+            result.as_ref().err()
+        );
+    }
 
     let elp_evals = ELP_GEOCENTRIC_CALLS.load(Ordering::Relaxed);
     println!("chart ELP/MPP02 evaluations: {elp_evals}");
@@ -115,6 +127,12 @@ fn chart_evaluates_moon_only_a_few_times() {
     // being brittle to noise; the exact-count assertion lives in
     // `sun_position_evaluates_the_lunar_series_not_at_all` below, where zero
     // is the only defensible value.
+    // The chart includes the Moon, so the series ran at least once.
+    assert!(
+        elp_evals >= 1,
+        "the chart's Moon was computed without evaluating the ELP/MPP02 series; \
+         the counter is not seeing the evaluations"
+    );
     assert!(
         elp_evals <= 30,
         "chart evaluated the ELP/MPP02 series {elp_evals} times (expected a handful, ~6); \
