@@ -301,7 +301,9 @@ impl ChebyshevProvider {
     }
 
     fn check_range(jd: f64) -> Result<(), ComputeError> {
-        if jd < JD_MIN || jd > JD_MAX {
+        // `contains` is false for NaN, so a NaN date is refused with the range
+        // error rather than reaching the series.
+        if !(JD_MIN..=JD_MAX).contains(&jd) {
             return Err(ComputeError::DateOutOfRange {
                 jd,
                 min: JD_MIN,
@@ -682,6 +684,35 @@ mod tests {
                 ));
             }
         }
+    }
+
+    /// A non-finite date is refused, and refused before any segment is
+    /// fitted: `floor(NaN) as i64` is 0, so a NaN query used to fit and cache
+    /// grid segment 0.
+    #[test]
+    fn non_finite_dates_are_refused_without_fitting_a_segment() {
+        let fitted = ChebyshevProvider::new();
+        for jd in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            for body in FITTED {
+                assert!(
+                    matches!(
+                        fitted.compute_state(body, jd),
+                        Err(ComputeError::DateOutOfRange { .. })
+                    ),
+                    "compute_state({body:?}, {jd})"
+                );
+            }
+            assert!(matches!(
+                fitted.earth_state(jd),
+                Err(ComputeError::DateOutOfRange { .. })
+            ));
+            assert!(matches!(
+                fitted.moon_position(jd),
+                Err(ComputeError::DateOutOfRange { .. })
+            ));
+            assert!(fitted.moon_distance(jd).is_none());
+        }
+        assert_eq!(fitted.segments_fitted(), 0, "a refused date fits nothing");
     }
 
     /// Bodies the provider does not fit answer as the series provider does.

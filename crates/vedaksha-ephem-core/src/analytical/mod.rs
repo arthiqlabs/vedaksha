@@ -369,7 +369,9 @@ fn earth_to_emb(earth: StateVector, moon_rel_emb: StateVector) -> StateVector {
 impl EphemerisProvider for AnalyticalProvider {
     fn compute_state(&self, body: Body, jd: f64) -> Result<StateVector, ComputeError> {
         // Range check
-        if jd < JD_MIN || jd > JD_MAX {
+        // `contains` is false for NaN, so a NaN date is refused with the range
+        // error rather than reaching the series.
+        if !(JD_MIN..=JD_MAX).contains(&jd) {
             return Err(ComputeError::DateOutOfRange {
                 jd,
                 min: JD_MIN,
@@ -506,7 +508,9 @@ impl EphemerisProvider for AnalyticalProvider {
     /// default body is the only correct construction — which is why it stays
     /// the default.
     fn earth_state(&self, jd: f64) -> Result<StateVector, ComputeError> {
-        if jd < JD_MIN || jd > JD_MAX {
+        // `contains` is false for NaN, so a NaN date is refused with the range
+        // error rather than reaching the series.
+        if !(JD_MIN..=JD_MAX).contains(&jd) {
             return Err(ComputeError::DateOutOfRange {
                 jd,
                 min: JD_MIN,
@@ -530,7 +534,9 @@ impl EphemerisProvider for AnalyticalProvider {
     /// bit-for-bit identical to `compute_state(Body::Moon, jd)?.position` —
     /// see `moon_position_is_bit_identical_to_compute_state_moon` below.
     fn moon_position(&self, jd: f64) -> Result<Position, ComputeError> {
-        if jd < JD_MIN || jd > JD_MAX {
+        // `contains` is false for NaN, so a NaN date is refused with the range
+        // error rather than reaching the series.
+        if !(JD_MIN..=JD_MAX).contains(&jd) {
             return Err(ComputeError::DateOutOfRange {
                 jd,
                 min: JD_MIN,
@@ -548,7 +554,9 @@ impl EphemerisProvider for AnalyticalProvider {
     /// `None` outside the provider's range, where [`Self::moon_position`]
     /// errors, as the trait's contract requires.
     fn moon_distance(&self, jd: f64) -> Option<f64> {
-        if jd < JD_MIN || jd > JD_MAX {
+        // `contains` is false for NaN, so a NaN date is refused with the range
+        // error rather than reaching the series.
+        if !(JD_MIN..=JD_MAX).contains(&jd) {
             return None;
         }
         let emb_factor = EMRAT / (1.0 + EMRAT);
@@ -1136,6 +1144,41 @@ mod tests {
                 Err(ComputeError::DateOutOfRange { .. }) => {}
                 other => panic!("earth_state({jd}) should be DateOutOfRange, got {other:?}"),
             }
+        }
+    }
+
+    /// A non-finite Julian date is refused like an out-of-range one. The
+    /// range guard `jd < MIN || jd > MAX` is false for NaN, so without the
+    /// `contains` form a NaN date reached the series and came back as `Ok`
+    /// with NaN coordinates.
+    #[test]
+    fn non_finite_dates_are_refused_by_every_entry_point() {
+        let p = provider();
+        for jd in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            for body in [Body::Sun, Body::Moon, Body::Mars] {
+                assert!(
+                    matches!(
+                        p.compute_state(body, jd),
+                        Err(ComputeError::DateOutOfRange { .. })
+                    ),
+                    "compute_state({body:?}, {jd}) must be DateOutOfRange"
+                );
+            }
+            assert!(
+                matches!(p.earth_state(jd), Err(ComputeError::DateOutOfRange { .. })),
+                "earth_state({jd}) must be DateOutOfRange"
+            );
+            assert!(
+                matches!(
+                    p.moon_position(jd),
+                    Err(ComputeError::DateOutOfRange { .. })
+                ),
+                "moon_position({jd}) must be DateOutOfRange"
+            );
+            assert!(
+                p.moon_distance(jd).is_none(),
+                "moon_distance({jd}) must be None"
+            );
         }
     }
 
