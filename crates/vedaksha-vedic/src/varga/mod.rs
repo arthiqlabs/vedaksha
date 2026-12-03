@@ -94,6 +94,79 @@ impl VargaType {
             Self::Shashtiamsha => 60,
         }
     }
+
+    /// All 16 vargas, in declaration order (D-1 through D-60).
+    pub const ALL: [VargaType; 16] = [
+        Self::Rashi,
+        Self::Hora,
+        Self::Drekkana,
+        Self::Chaturthamsha,
+        Self::Saptamsha,
+        Self::Navamsha,
+        Self::Dashamsha,
+        Self::Dwadashamsha,
+        Self::Shodashamsha,
+        Self::Vimshamsha,
+        Self::ChaturVimshamsha,
+        Self::Saptavimshamsha,
+        Self::Trimshamsha,
+        Self::Khavedamsha,
+        Self::Akshavedamsha,
+        Self::Shashtiamsha,
+    ];
+
+    /// The lower-case name [`FromStr`](core::str::FromStr) accepts for this
+    /// varga (e.g. `"navamsha"`).
+    const fn lowercase_name(&self) -> &'static str {
+        match self {
+            Self::Rashi => "rashi",
+            Self::Hora => "hora",
+            Self::Drekkana => "drekkana",
+            Self::Chaturthamsha => "chaturthamsha",
+            Self::Saptamsha => "saptamsha",
+            Self::Navamsha => "navamsha",
+            Self::Dashamsha => "dashamsha",
+            Self::Dwadashamsha => "dwadashamsha",
+            Self::Shodashamsha => "shodashamsha",
+            Self::Vimshamsha => "vimshamsha",
+            Self::ChaturVimshamsha => "chaturvimshamsha",
+            Self::Saptavimshamsha => "saptavimshamsha",
+            Self::Trimshamsha => "trimshamsha",
+            Self::Khavedamsha => "khavedamsha",
+            Self::Akshavedamsha => "akshavedamsha",
+            Self::Shashtiamsha => "shashtiamsha",
+        }
+    }
+}
+
+/// The error returned when a string names no [`VargaType`]. Carries the
+/// rejected input.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnknownVargaType(pub String);
+
+impl core::fmt::Display for UnknownVargaType {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "Unknown varga type: {}", self.0)
+    }
+}
+
+impl std::error::Error for UnknownVargaType {}
+
+impl core::str::FromStr for VargaType {
+    type Err = UnknownVargaType;
+
+    /// Parse a varga by name (`"navamsha"`), by `dN` (`"d9"`) or by `d-N`
+    /// (`"d-9"`), case-insensitively, for all 16 variants.
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let lower = s.to_lowercase();
+        Self::ALL
+            .into_iter()
+            .find(|v| {
+                let n = v.division();
+                lower == v.lowercase_name() || lower == format!("d{n}") || lower == format!("d-{n}")
+            })
+            .ok_or_else(|| UnknownVargaType(s.to_string()))
+    }
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -500,6 +573,62 @@ fn shashtiamsha(lon: f64) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ── VargaType::ALL / FromStr ─────────────────────────────────────────────
+
+    #[test]
+    fn all_lists_every_variant_in_declaration_order() {
+        assert_eq!(VargaType::ALL.len(), 16);
+        let divisions: Vec<u32> = VargaType::ALL.iter().map(VargaType::division).collect();
+        assert_eq!(
+            divisions,
+            [1, 2, 3, 4, 7, 9, 10, 12, 16, 20, 24, 27, 30, 40, 45, 60]
+        );
+    }
+
+    #[test]
+    fn every_variant_round_trips_through_all_three_name_forms() {
+        use core::str::FromStr as _;
+        for v in VargaType::ALL {
+            let n = v.division();
+            let name = v.lowercase_name();
+            let mut capitalised = name.to_string();
+            capitalised[..1].make_ascii_uppercase();
+            for form in [
+                name.to_string(),
+                name.to_uppercase(),
+                capitalised,
+                format!("d{n}"),
+                format!("D{n}"),
+                format!("d-{n}"),
+                format!("D-{n}"),
+            ] {
+                assert_eq!(
+                    VargaType::from_str(&form),
+                    Ok(v),
+                    "{form:?} must parse as {v:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn from_str_rejects_unknown_and_malformed_names() {
+        use core::str::FromStr as _;
+        for bad in [
+            "", "d", "d-", "d0", "d5", "d+9", "d-+9", "d09", "d 9", "d--9", "9", "navamsa", "d1d",
+        ] {
+            assert_eq!(
+                VargaType::from_str(bad),
+                Err(UnknownVargaType(bad.to_string())),
+                "{bad:?} must be refused"
+            );
+        }
+        assert_eq!(
+            UnknownVargaType("zzz".into()).to_string(),
+            "Unknown varga type: zzz"
+        );
+    }
 
     // ── VargaType::division() ────────────────────────────────────────────────
 
