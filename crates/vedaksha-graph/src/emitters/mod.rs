@@ -20,7 +20,7 @@ pub mod json_graph;
 pub mod jsonld;
 pub mod surreal;
 
-use crate::ChartGraph;
+use crate::{ChartGraph, NodeType};
 
 #[cfg(not(feature = "std"))]
 use alloc::string::String;
@@ -36,4 +36,15 @@ pub trait GraphEmitter {
     ///
     /// Returns an error string if emission fails.
     fn emit(&self, graph: &ChartGraph) -> Result<Self::Output, String>;
+}
+
+/// Whether a node type is global: one record shared by every chart (a sign is
+/// the same entity in all of them), as opposed to chart-scoped. A global node
+/// is written idempotently by the database emitters, because loading a second
+/// chart re-issues the same ids.
+fn is_global_node(node_type: NodeType) -> bool {
+    matches!(
+        node_type,
+        NodeType::Sign | NodeType::Nakshatra | NodeType::FixedStar
+    )
 }

@@ -69,8 +69,13 @@ fn planet_key(name: &str) -> String {
 
 /// The global node ID for a sign. Global, not chart-scoped: a sign is the same
 /// entity across every chart, which is what makes cross-chart queries possible.
-fn sign_id(index: u8) -> NodeId {
-    NodeId::global("sign", &Sign::from_index(index).name().to_lowercase())
+///
+/// `None` for an index above 11. `Sign::from_index` reduces its argument modulo
+/// 12, which would name a sign the input never mentioned (13 becoming Taurus),
+/// and this function is reachable from a deserialised chart whose `sign_index`
+/// is unchecked.
+fn sign_id(index: u8) -> Option<NodeId> {
+    (index < 12).then(|| NodeId::global("sign", &Sign::from_index(index).name().to_lowercase()))
 }
 
 /// Add all twelve signs.
@@ -82,7 +87,7 @@ fn add_sign_nodes(graph: &mut ChartGraph) {
     for index in 0..12u8 {
         let sign = Sign::from_index(index);
         graph.add_node(Node {
-            id: sign_id(index),
+            id: NodeId::global("sign", &sign.name().to_lowercase()),
             node_type: NodeType::Sign,
             properties: NodeProperties::Sign {
                 name: sign.name().to_string(),
@@ -115,17 +120,22 @@ fn add_rulership_edges(
 
     for index in 0..12u8 {
         let ruler = dignity_planet_name(domicile_ruler(Sign::from_index(index), scheme));
-        if has(ruler) {
+        if let (true, Some(sign)) = (has(ruler), sign_id(index)) {
             graph.add_edge(Edge {
                 edge_type: EdgeType::Rules,
                 from: planet_id(ruler),
-                to: sign_id(index),
+                to: sign,
                 properties: EdgeProperties::None,
             });
         }
     }
 
     for planet in &chart.planets {
+        // No sign, no dispositor: an out-of-range index must not borrow the
+        // ruler of whichever sign it would wrap onto.
+        if sign_id(planet.sign_index).is_none() {
+            continue;
+        }
         let ruler =
             dignity_planet_name(domicile_ruler(Sign::from_index(planet.sign_index), scheme));
         // Skip the self-loop a planet in its own domicile would otherwise create.
@@ -141,6 +151,12 @@ fn add_rulership_edges(
 }
 
 /// Convert a computed chart into a queryable property graph.
+///
+/// This function cannot fail, so it cannot refuse a planet whose `sign_index`
+/// is above 11 (a deserialised chart is not range-checked). Such a planet keeps
+/// its Planet node and gets no `PlacedIn` edge and no dispositor, rather than an
+/// edge into a sign its index wrapped onto. Use [`try_chart_to_graph`] to have
+/// that input rejected instead.
 ///
 /// `julian_day`, `latitude` and `longitude` are taken as arguments rather than
 /// read off the chart because [`ComputedChart`] does not carry them — it is the
@@ -225,12 +241,14 @@ pub fn chart_to_graph(
         });
         // Which sign the cusp itself falls in — the relationship that makes
         // "is the 7th cusp in a fixed sign?" answerable.
-        graph.add_edge(Edge {
-            edge_type: EdgeType::CuspOf,
-            from: house_id(number),
-            to: sign_id(vedaksha_astro::dignity::sign_index(*cusp)),
-            properties: EdgeProperties::None,
-        });
+        if let Some(sign) = sign_id(vedaksha_astro::dignity::sign_index(*cusp)) {
+            graph.add_edge(Edge {
+                edge_type: EdgeType::CuspOf,
+                from: house_id(number),
+                to: sign,
+                properties: EdgeProperties::None,
+            });
+        }
     }
 
     // ── Planets ──────────────────────────────────────────────────────────────
@@ -256,12 +274,17 @@ pub fn chart_to_graph(
             to: chart_id.clone(),
             properties: EdgeProperties::None,
         });
-        graph.add_edge(Edge {
-            edge_type: EdgeType::PlacedIn,
-            from: planet_id(&planet.name),
-            to: sign_id(planet.sign_index),
-            properties: EdgeProperties::None,
-        });
+        // An out-of-range `sign_index` has no sign to be placed in. The node
+        // keeps the value it was given and gets no edge, which is the same
+        // treatment `house` gets below; `try_chart_to_graph` refuses it.
+        if let Some(sign) = sign_id(planet.sign_index) {
+            graph.add_edge(Edge {
+                edge_type: EdgeType::PlacedIn,
+                from: planet_id(&planet.name),
+                to: sign,
+                properties: EdgeProperties::None,
+            });
+        }
         // `house` is 1-12 from the chart computation; a 0 would mean "not
         // determined" and must not become an edge to a house that does not exist.
         if (1..=12).contains(&planet.house) {
@@ -301,6 +324,36 @@ pub fn chart_to_graph(
     }
 
     graph
+}
+
+/// Like [`chart_to_graph`], but refuses a chart a graph cannot represent
+/// truthfully instead of silently leaving part of it out.
+///
+/// # Errors
+///
+/// Returns an error naming the planet if any planet's `sign_index` is above 11.
+pub fn try_chart_to_graph(
+    chart: &ComputedChart,
+    julian_day: f64,
+    latitude: f64,
+    longitude: f64,
+    scheme: RulershipScheme,
+    classification: DataClassification,
+) -> Result<ChartGraph, String> {
+    if let Some(planet) = chart.planets.iter().find(|p| p.sign_index > 11) {
+        return Err(format!(
+            "planet {} has sign_index {}, which is not a zodiac sign (0 to 11)",
+            planet.name, planet.sign_index
+        ));
+    }
+    Ok(chart_to_graph(
+        chart,
+        julian_day,
+        latitude,
+        longitude,
+        scheme,
+        classification,
+    ))
 }
 
 #[cfg(test)]
@@ -557,5 +610,115 @@ mod tests {
                 "{name} output does not mention a planet in the chart"
             );
         }
+    }
+
+    /// A fixture with Venus in Taurus, so a planet wrongly wrapped onto Taurus
+    /// would acquire a dispositor that exists in the chart.
+    fn fixture_with_venus() -> ComputedChart {
+        let planets = vec![
+            ("Sun".to_string(), 15.0, 0.0, 1.0, 0.98),
+            ("Venus".to_string(), 45.0, 0.0, 0.7, 1.2),
+            ("Mars".to_string(), 285.0, -1.0, 1.5, -0.2),
+        ];
+        compute_chart(
+            &planets,
+            0.0,
+            28.6,
+            23.44,
+            2_451_545.0,
+            &ChartConfig {
+                house_system: HouseSystem::WholeSign,
+                ..ChartConfig::default()
+            },
+        )
+    }
+
+    fn set_mars_sign_index(chart: &mut ComputedChart, index: u8) {
+        chart
+            .planets
+            .iter_mut()
+            .find(|p| p.name == "Mars")
+            .expect("Mars")
+            .sign_index = index;
+    }
+
+    /// Internal audit finding: `sign_index` 13 was reduced modulo 12, so the
+    /// Planet node said 13 while its `PlacedIn` edge pointed at Taurus and its
+    /// dispositor was Taurus's ruler. The strict entry point refuses it.
+    #[test]
+    fn try_chart_to_graph_rejects_a_sign_index_above_eleven() {
+        for bad in [12u8, 13, 255] {
+            let mut chart = fixture_with_venus();
+            set_mars_sign_index(&mut chart, bad);
+            let err = try_chart_to_graph(
+                &chart,
+                2_451_545.0,
+                28.6,
+                77.2,
+                RulershipScheme::Traditional,
+                DataClassification::Anonymous,
+            )
+            .expect_err("sign_index above 11 must be refused");
+            assert!(
+                err.contains("Mars") && err.contains(&bad.to_string()),
+                "{err}"
+            );
+        }
+    }
+
+    /// The guard must not shut the door on the valid range, and the strict
+    /// entry point must build exactly what the infallible one does for it.
+    #[test]
+    fn try_chart_to_graph_accepts_every_valid_sign_index() {
+        for ok in 0u8..12 {
+            let mut chart = fixture_with_venus();
+            set_mars_sign_index(&mut chart, ok);
+            let strict = try_chart_to_graph(
+                &chart,
+                2_451_545.0,
+                28.6,
+                77.2,
+                RulershipScheme::Traditional,
+                DataClassification::Anonymous,
+            )
+            .expect("valid sign_index");
+            assert_eq!(strict.edge_count(), graph_of(&chart).edge_count());
+            assert_eq!(strict.node_count(), graph_of(&chart).node_count());
+        }
+    }
+
+    /// The infallible entry point cannot refuse, so it must at least not
+    /// contradict itself: a planet with an out-of-range `sign_index` gets no
+    /// sign-derived edge at all, instead of one into a wrapped sign.
+    #[test]
+    fn chart_to_graph_does_not_wrap_an_out_of_range_sign_index() {
+        let mut chart = fixture_with_venus();
+        set_mars_sign_index(&mut chart, 13);
+        let graph = graph_of(&chart);
+        let mars = NodeId::chart_scoped(&graph.chart_id.0, "planet", "mars");
+        assert!(
+            graph
+                .edges_from(&mars)
+                .iter()
+                .all(|e| e.edge_type != EdgeType::PlacedIn),
+            "Mars at sign_index 13 was placed in a sign"
+        );
+        assert!(
+            graph
+                .edges_to(&mars)
+                .iter()
+                .all(|e| e.edge_type != EdgeType::Disposits),
+            "Mars at sign_index 13 acquired a dispositor from a wrapped sign"
+        );
+        // The valid planets are untouched.
+        let venus = NodeId::chart_scoped(&graph.chart_id.0, "planet", "venus");
+        assert_eq!(
+            graph
+                .edges_from(&venus)
+                .iter()
+                .filter(|e| e.edge_type == EdgeType::PlacedIn)
+                .count(),
+            1
+        );
     }
 }

@@ -5,13 +5,24 @@
 
 //! `SurrealDB` `SurrealQL` emitter.
 //!
-//! Emits `CREATE` statements for nodes and `RELATE` statements for edges.
-//! Global nodes (Sign, Nakshatra, `FixedStar`) use `INSERT IGNORE` semantics
-//! via `CREATE ... IF NOT EXISTS` style (or plain CREATE — `SurrealDB` is idempotent
-//! when using record IDs).
+//! Emits `CREATE` for chart-scoped nodes, `UPSERT` for global nodes (Sign,
+//! Nakshatra, `FixedStar`) and `RELATE` statements for edges.
+//!
+//! Global nodes have fixed record IDs shared by every chart, so a second
+//! chart's script re-issues them. `CREATE` of an existing record is an error in
+//! `SurrealDB`; `UPSERT` writes the same record again, which is what makes
+//! loading several charts into one database work. Chart-scoped IDs embed the
+//! chart hash, so a repeat there is a real conflict and stays a `CREATE`.
+//!
+//! Each node lives in a table named for its type (`planet`, `sign`, ...), and
+//! `RELATE` must name the same tables, so an edge endpoint has to be a node of
+//! the graph. An edge that references a node the graph does not contain is an
+//! error: there is no table to put the endpoint in.
 
-use super::GraphEmitter;
-use crate::{ChartGraph, Edge, EdgeProperties, EdgeType, Node, NodeProperties, NodeType};
+use super::{GraphEmitter, is_global_node};
+use std::collections::HashMap;
+
+use crate::{ChartGraph, Edge, EdgeProperties, EdgeType, Node, NodeId, NodeProperties, NodeType};
 
 #[cfg(not(feature = "std"))]
 use alloc::string::String;
@@ -27,12 +38,15 @@ impl GraphEmitter for SurrealEmitter {
     fn emit(&self, graph: &ChartGraph) -> Result<String, String> {
         let mut statements: Vec<String> = Vec::new();
 
+        // The first node with a given id decides its table.
+        let mut types: HashMap<&str, NodeType> = HashMap::new();
         for node in &graph.nodes {
+            types.entry(node.id.0.as_str()).or_insert(node.node_type);
             statements.push(emit_node_surreal(node));
         }
 
         for edge in &graph.edges {
-            statements.push(emit_edge_surreal(edge));
+            statements.push(emit_edge_surreal(edge, &types)?);
         }
 
         Ok(statements.join("\n"))
@@ -44,26 +58,46 @@ fn emit_node_surreal(node: &Node) -> String {
     // SurrealDB record ID: table:⟨id⟩ — sanitize the node ID for use as record ID
     let record_id = sanitize_surreal_id(&node.id.to_string());
     let props = node_properties_surreal(&node.properties);
-    if props.is_empty() {
-        format!("CREATE {table}:{record_id};")
+    let verb = if is_global_node(node.node_type) {
+        "UPSERT"
     } else {
-        format!("CREATE {table}:{record_id} SET {props};")
+        "CREATE"
+    };
+    if props.is_empty() {
+        format!("{verb} {table}:{record_id};")
+    } else {
+        format!("{verb} {table}:{record_id} SET {props};")
     }
 }
 
-fn emit_edge_surreal(edge: &Edge) -> String {
+/// The record an edge endpoint refers to, in the table its node was created in.
+fn endpoint_record(id: &NodeId, types: &HashMap<&str, NodeType>) -> Result<String, String> {
+    let node_type = types.get(id.0.as_str()).ok_or_else(|| {
+        format!(
+            "edge references node {id} that is not in the graph; SurrealDB \
+             records live in per-type tables, so its table cannot be chosen"
+        )
+    })?;
+    Ok(format!(
+        "{}:{}",
+        node_type_table(*node_type),
+        sanitize_surreal_id(&id.to_string())
+    ))
+}
+
+fn emit_edge_surreal(edge: &Edge, types: &HashMap<&str, NodeType>) -> Result<String, String> {
     let rel_table = edge_type_table(edge.edge_type);
-    let from_id = sanitize_surreal_id(&edge.from.to_string());
-    let to_id = sanitize_surreal_id(&edge.to.to_string());
+    let from = endpoint_record(&edge.from, types)?;
+    let to = endpoint_record(&edge.to, types)?;
     let props = edge_properties_surreal(&edge.properties);
 
     // RELATE source->relation->target
-    let relate = format!("RELATE node:{from_id}->{rel_table}->node:{to_id}");
-    if props.is_empty() {
+    let relate = format!("RELATE {from}->{rel_table}->{to}");
+    Ok(if props.is_empty() {
         format!("{relate};")
     } else {
         format!("{relate} SET {props};")
-    }
+    })
 }
 
 fn node_type_table(t: NodeType) -> &'static str {
@@ -302,6 +336,21 @@ mod tests {
             },
         });
 
+        g.add_node(Node {
+            id: NodeId::chart_scoped("test", "planet", "jupiter"),
+            node_type: NodeType::Planet,
+            properties: NodeProperties::Planet {
+                name: "Jupiter".to_string(),
+                longitude: 100.0,
+                latitude: 0.0,
+                distance: 5.2,
+                speed: 0.1,
+                retrograde: false,
+                sign_index: 3,
+                house: 4,
+            },
+        });
+
         g.add_edge(Edge {
             edge_type: EdgeType::PlacedIn,
             from: NodeId::chart_scoped("test", "planet", "mars"),
@@ -333,17 +382,93 @@ mod tests {
             output.contains("CREATE planet:"),
             "should create planet record"
         );
-        // Sign node
-        assert!(output.contains("CREATE sign:"), "should create sign record");
+        // Sign node is global, so it is upserted rather than created.
+        assert!(
+            output.contains("UPSERT sign:"),
+            "should upsert sign record: {output}"
+        );
+    }
+
+    /// Internal audit finding: global nodes (Sign, Nakshatra, FixedStar) have
+    /// fixed record ids shared by every chart, and a plain CREATE of an existing
+    /// record is an error, so loading a second chart into the same database
+    /// failed on all twelve signs. Global nodes must be idempotent, chart-scoped
+    /// nodes must stay strict.
+    #[test]
+    fn global_nodes_are_idempotent_and_chart_scoped_nodes_are_not() {
+        let mut g = make_test_graph();
+        g.add_node(Node {
+            id: NodeId::global("nakshatra", "ashwini"),
+            node_type: NodeType::Nakshatra,
+            properties: NodeProperties::Nakshatra {
+                name: "Ashwini".to_string(),
+                index: 0,
+                lord: "Ketu".to_string(),
+                deity: "Ashwini Kumaras".to_string(),
+            },
+        });
+        g.add_node(Node {
+            id: NodeId::global("fixed_star", "spica"),
+            node_type: NodeType::FixedStar,
+            properties: NodeProperties::FixedStar {
+                name: "Spica".to_string(),
+                longitude: 203.8,
+                latitude: -2.0,
+                magnitude: 1.0,
+            },
+        });
+        let output = SurrealEmitter.emit(&g).expect("emit");
+        for table in ["sign", "nakshatra", "fixed_star"] {
+            assert!(
+                output.contains(&format!("UPSERT {table}:")),
+                "{table} is global and must be idempotent: {output}"
+            );
+            assert!(
+                !output.contains(&format!("CREATE {table}:")),
+                "{table} is global and must not use plain CREATE: {output}"
+            );
+        }
+        assert!(output.contains("CREATE planet:"), "{output}");
+        assert!(!output.contains("UPSERT planet:"), "{output}");
+    }
+
+    /// With the typed tables there is no way to name an edge endpoint that is
+    /// not a node of the graph, so that is refused rather than guessed.
+    #[test]
+    fn an_edge_to_a_node_not_in_the_graph_is_refused() {
+        let mut g = make_test_graph();
+        g.add_edge(Edge {
+            edge_type: EdgeType::PlacedIn,
+            from: NodeId::chart_scoped("test", "planet", "mars"),
+            to: NodeId::global("sign", "nowhere"),
+            properties: EdgeProperties::None,
+        });
+        let err = SurrealEmitter.emit(&g).expect_err("dangling edge");
+        assert!(err.contains("sign:nowhere"), "{err}");
     }
 
     #[test]
     fn relate_syntax_is_correct() {
         let graph = make_test_graph();
         let output = SurrealEmitter.emit(&graph).expect("emit");
+        // Internal audit finding: edges used to RELATE between records in a
+        // `node` table that no statement creates. They must name the typed
+        // tables the nodes were created in.
         assert!(
-            output.contains("RELATE node:"),
-            "edges should use RELATE syntax"
+            output.contains(
+                "RELATE planet:⟨chart:test:planet:mars⟩->placed_in->sign:⟨sign:capricorn⟩"
+            ),
+            "edges should RELATE between the typed tables: {output}"
+        );
+        assert!(
+            output.contains(
+                "RELATE planet:⟨chart:test:planet:mars⟩->aspects->planet:⟨chart:test:planet:jupiter⟩"
+            ),
+            "edges should RELATE between the typed tables: {output}"
+        );
+        assert!(
+            !output.contains("node:"),
+            "no record may live in an untyped `node` table: {output}"
         );
         assert!(
             output.contains("->placed_in->"),
