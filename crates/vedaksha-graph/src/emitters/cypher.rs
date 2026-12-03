@@ -8,7 +8,7 @@
 //! Emits `MERGE` for global nodes (Sign, Nakshatra, `FixedStar`) and
 //! `CREATE` for chart-scoped nodes. Edges are created with `MATCH`+`CREATE`.
 
-use super::GraphEmitter;
+use super::{GraphEmitter, is_global_node};
 use crate::{ChartGraph, Edge, EdgeProperties, EdgeType, Node, NodeProperties, NodeType};
 
 #[cfg(not(feature = "std"))]
@@ -59,13 +59,6 @@ fn emit_edge_cypher(edge: &Edge) -> String {
         "MATCH (a {{id: '{from}'}}), (b {{id: '{to}'}}) CREATE (a)-[:{rel_type}{edge_props}]->(b)",
         from = escape_single_quotes(&edge.from.0),
         to = escape_single_quotes(&edge.to.0),
-    )
-}
-
-fn is_global_node(node_type: NodeType) -> bool {
-    matches!(
-        node_type,
-        NodeType::Sign | NodeType::Nakshatra | NodeType::FixedStar
     )
 }
 
