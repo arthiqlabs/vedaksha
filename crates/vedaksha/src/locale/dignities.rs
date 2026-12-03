@@ -42,7 +42,7 @@ static DIGNITIES_EN: &[&str] = &["Domicile", "Exaltation", "Detriment", "Fall", 
 static DIGNITIES_HI: &[&str] = &["स्वक्षेत्र", "उच्च", "शत्रुक्षेत्र", "नीच", "सामान्य"];
 
 /// Sanskrit names in Devanagari script.
-static DIGNITIES_SA: &[&str] = &["उच्चम्", "मूलत्रिकोणम्", "स्वक्षेत्रम्", "नीचम्", "शत्रुक्षेत्रम्"];
+static DIGNITIES_SA: &[&str] = &["स्वक्षेत्रम्", "उच्चम्", "शत्रुक्षेत्रम्", "नीचम्", "सामान्यम्"];
 
 static DIGNITIES_TA: &[&str] = &["சொந்த வீடு", "உச்சம்", "பகை வீடு", "நீசம்", "சாமான்யம்"];
 
@@ -88,6 +88,61 @@ mod tests {
                     lang
                 );
             }
+        }
+    }
+
+    /// Every entry, in `Language::ALL` order, one row per language.
+    const EXPECTED: [[&str; 5]; 7] = [
+        // English
+        ["Domicile", "Exaltation", "Detriment", "Fall", "Peregrine"],
+        // Hindi
+        ["स्वक्षेत्र", "उच्च", "शत्रुक्षेत्र", "नीच", "सामान्य"],
+        // Sanskrit
+        ["स्वक्षेत्रम्", "उच्चम्", "शत्रुक्षेत्रम्", "नीचम्", "सामान्यम्"],
+        // Tamil
+        ["சொந்த வீடு", "உச்சம்", "பகை வீடு", "நீசம்", "சாமான்யம்"],
+        // Telugu
+        ["స్వక్షేత్రం", "ఉచ్చం", "శత్రుక్షేత్రం", "నీచం", "సాధారణం"],
+        // Kannada
+        ["ಸ್ವಕ್ಷೇತ್ರ", "ಉಚ್ಚ", "ಶತ್ರುಕ್ಷೇತ್ರ", "ನೀಚ", "ಸಾಮಾನ್ಯ"],
+        // Bengali
+        ["স্বক্ষেত্র", "উচ্চ", "শত্রুক্ষেত্র", "নীচ", "সাধারণ"],
+    ];
+
+    /// Every table has exactly 5 entries and every index of every language
+    /// returns the pinned string, so a rotated or shifted table fails here.
+    #[test]
+    fn every_index_of_every_language_is_pinned() {
+        for (len, lang) in [
+            (DIGNITIES_EN.len(), "English"),
+            (DIGNITIES_HI.len(), "Hindi"),
+            (DIGNITIES_SA.len(), "Sanskrit"),
+            (DIGNITIES_TA.len(), "Tamil"),
+            (DIGNITIES_TE.len(), "Telugu"),
+            (DIGNITIES_KN.len(), "Kannada"),
+            (DIGNITIES_BN.len(), "Bengali"),
+        ] {
+            assert_eq!(len, DIGNITY_COUNT, "{lang} table length");
+        }
+        assert_eq!(Language::ALL.len(), EXPECTED.len());
+        for (row, lang) in EXPECTED.iter().zip(Language::ALL) {
+            for (i, want) in row.iter().enumerate() {
+                assert_eq!(dignity_name(i, *lang), *want, "{lang:?} index {i}");
+            }
+        }
+    }
+
+    /// Each Sanskrit entry is the Hindi term at the same index with a
+    /// nominative ending, so the two tables cannot drift apart by position.
+    #[test]
+    fn sanskrit_entry_is_the_hindi_term_at_the_same_index() {
+        for i in 0..DIGNITY_COUNT {
+            let hi = dignity_name(i, Language::Hindi);
+            let sa = dignity_name(i, Language::Sanskrit);
+            assert!(
+                super::super::sanskrit_is_hindi_term_inflected(sa, hi),
+                "index {i}: Sanskrit {sa} is not Hindi {hi} with a nominative ending"
+            );
         }
     }
 }
