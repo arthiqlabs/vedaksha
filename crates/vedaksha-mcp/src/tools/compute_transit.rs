@@ -204,6 +204,55 @@ pub fn definition() -> super::ToolDefinition {
     }
 }
 
+/// Whether a transiting body is closing on an exact aspect to a natal point.
+///
+/// "Closing" is the question search_transits asks of its event: does the
+/// distance from exact shrink as time advances. The natal point is fixed, so
+/// the only motion is the transiting body's `transit_speed` (degrees per day,
+/// negative when retrograde).
+///
+/// The orb is `|separation - aspect_angle|`, with the separation the shorter
+/// arc between the two longitudes. Which way that separation changes follows
+/// from the signed offset `d` of the transit from the natal point, taken in
+/// `[-180, 180)`: the separation is `|d|`, so a body ahead of the natal point
+/// (`d > 0`) lengthens it by moving forward and a body behind it (`d < 0`)
+/// lengthens it by moving back. At `d == 0` any motion lengthens it and at
+/// `d == -180` (the antipode) any motion shortens it. An aspect that is exactly
+/// on its angle is not closing, and neither is a body at a standstill.
+#[must_use]
+pub fn aspect_is_applying(
+    transit_longitude: f64,
+    natal_longitude: f64,
+    aspect_angle: f64,
+    transit_speed: f64,
+) -> bool {
+    if !(transit_longitude.is_finite()
+        && natal_longitude.is_finite()
+        && aspect_angle.is_finite()
+        && transit_speed.is_finite())
+    {
+        return false;
+    }
+    let d = (transit_longitude - natal_longitude + 180.0).rem_euclid(360.0) - 180.0;
+    let offset_from_exact = d.abs() - aspect_angle;
+    if offset_from_exact == 0.0 {
+        return false;
+    }
+    // Rate of change of the separation `|d|`, in degrees per day.
+    let separation_rate = if d == 0.0 {
+        transit_speed.abs()
+    } else if d == -180.0 {
+        -transit_speed.abs()
+    } else if d > 0.0 {
+        transit_speed
+    } else {
+        -transit_speed
+    };
+    // The orb is `|offset_from_exact|`, so its rate is the separation's rate
+    // signed by which side of exact the body is on.
+    offset_from_exact.signum() * separation_rate < 0.0
+}
+
 /// Validate all input fields before computation.
 ///
 /// # Errors
@@ -266,6 +315,68 @@ mod tests {
         input.natal_lon = -200.0;
         let err = validate(&input).unwrap_err();
         assert_eq!(err.error_code, "INVALID_LONGITUDE");
+    }
+
+    const NATAL: f64 = 100.0;
+
+    #[test]
+    fn direct_body_before_exact_conjunction_is_applying() {
+        // 0.5 deg short of the natal point, moving forward.
+        assert!(aspect_is_applying(99.5, NATAL, 0.0, 1.0));
+    }
+
+    #[test]
+    fn direct_body_past_exact_conjunction_is_separating() {
+        // The audit case: 0.5 deg past the natal point, moving forward.
+        assert!(!aspect_is_applying(100.5, NATAL, 0.0, 1.0));
+    }
+
+    #[test]
+    fn retrograde_mirror_of_the_conjunction_cases() {
+        // Past exact and moving back: closing. Short of exact and moving back: opening.
+        assert!(aspect_is_applying(100.5, NATAL, 0.0, -1.0));
+        assert!(!aspect_is_applying(99.5, NATAL, 0.0, -1.0));
+    }
+
+    #[test]
+    fn square_is_judged_on_both_sides_and_both_directions() {
+        // Exact square is at 190 (ahead) and 10 (behind) of a natal point at 100.
+        // Ahead of the natal point: 189 is short of 190.
+        assert!(aspect_is_applying(189.0, NATAL, 90.0, 1.0));
+        assert!(!aspect_is_applying(191.0, NATAL, 90.0, 1.0));
+        assert!(aspect_is_applying(191.0, NATAL, 90.0, -1.0));
+        assert!(!aspect_is_applying(189.0, NATAL, 90.0, -1.0));
+        // Behind the natal point: exact at 10; 11 is past it in the direct sense.
+        assert!(aspect_is_applying(9.0, NATAL, 90.0, 1.0));
+        assert!(!aspect_is_applying(11.0, NATAL, 90.0, 1.0));
+        assert!(aspect_is_applying(11.0, NATAL, 90.0, -1.0));
+        assert!(!aspect_is_applying(9.0, NATAL, 90.0, -1.0));
+    }
+
+    #[test]
+    fn opposition_closes_from_either_side() {
+        // Exact opposition to 100 is at 280. Direct 279 closes, 281 opens.
+        assert!(aspect_is_applying(279.0, NATAL, 180.0, 1.0));
+        assert!(!aspect_is_applying(281.0, NATAL, 180.0, 1.0));
+        assert!(aspect_is_applying(281.0, NATAL, 180.0, -1.0));
+        assert!(!aspect_is_applying(279.0, NATAL, 180.0, -1.0));
+    }
+
+    #[test]
+    fn trine_across_the_zero_degree_wrap() {
+        // Natal at 350: exact trine ahead is at 110, behind at 230.
+        assert!(aspect_is_applying(109.0, 350.0, 120.0, 1.0));
+        assert!(!aspect_is_applying(111.0, 350.0, 120.0, 1.0));
+        assert!(!aspect_is_applying(231.0, 350.0, 120.0, 1.0));
+        assert!(aspect_is_applying(229.0, 350.0, 120.0, 1.0));
+    }
+
+    #[test]
+    fn exact_or_stationary_is_not_closing() {
+        assert!(!aspect_is_applying(100.0, NATAL, 0.0, 1.0));
+        assert!(!aspect_is_applying(190.0, NATAL, 90.0, 1.0));
+        assert!(!aspect_is_applying(99.5, NATAL, 0.0, 0.0));
+        assert!(!aspect_is_applying(99.5, NATAL, 0.0, f64::NAN));
     }
 
     #[test]

@@ -53,6 +53,26 @@ fn parse_varga_type(s: &str) -> Result<vedaksha_vedic::varga::VargaType, String>
     }
 }
 
+/// The transiting bodies `search_transits` can serve, by name. Its length is
+/// the `bodies` cap in the tool's validation, so a longer list can only repeat
+/// a body, and the type ties the two together at compile time.
+const SEARCH_TRANSIT_BODIES: [(&str, vedaksha_ephem_core::bodies::Body);
+    crate::tools::search_transits::MAX_TRANSIT_BODIES] = {
+    use vedaksha_ephem_core::bodies::Body;
+    [
+        ("Sun", Body::Sun),
+        ("Moon", Body::Moon),
+        ("Mercury", Body::Mercury),
+        ("Venus", Body::Venus),
+        ("Mars", Body::Mars),
+        ("Jupiter", Body::Jupiter),
+        ("Saturn", Body::Saturn),
+        ("MeanNode", Body::MeanNode),
+        ("TrueNode", Body::TrueNode),
+        ("TrueNodeOsculating", Body::TrueNodeOsculating),
+    ]
+};
+
 // ── JSON-RPC 2.0 types ───────────────────────────────────────────────────────
 
 /// JSON-RPC 2.0 request.
@@ -1510,15 +1530,19 @@ impl McpServer {
 
         // Resolve the division codes once, before any ephemeris work: an
         // unknown code should cost the caller an error, not a chart.
-        let divisions: Vec<(String, vedaksha_vedic::varga::VargaType)> = input
-            .divisions
-            .iter()
-            .map(|name| {
-                parse_varga_type(name)
-                    .map(|t| (name.clone(), t))
-                    .map_err(|e| McpError::invalid_parameter("divisions", &e))
-            })
-            .collect::<Result<_, _>>()?;
+        //
+        // A division named twice, by code or by alias, is answered once, at its
+        // first position and under the spelling it first had. `validate` has
+        // already bounded the number of distinct codes.
+        let mut seen = std::collections::HashSet::new();
+        let mut divisions: Vec<(String, vedaksha_vedic::varga::VargaType)> = Vec::new();
+        for name in &input.divisions {
+            let varga =
+                parse_varga_type(name).map_err(|e| McpError::invalid_parameter("divisions", &e))?;
+            if seen.insert(varga) {
+                divisions.push((name.clone(), varga));
+            }
+        }
 
         // A bare longitude names no graha, so it has no dignity, and there is
         // no lagna to count a bhava from. It gets the same envelope with those
@@ -1703,6 +1727,12 @@ impl McpServer {
                     let orb = (sep - aspect_angle).abs();
                     if orb <= max_orb {
                         let t_speed = t_pos["speed"].as_f64().unwrap_or(0.0);
+                        let applying = crate::tools::compute_transit::aspect_is_applying(
+                            t_lon,
+                            n_lon,
+                            *aspect_angle,
+                            t_speed,
+                        );
                         aspects.push(serde_json::json!({
                             "transit_body": t_pos["name"],
                             "transit_body_index": ti,
@@ -1711,7 +1741,7 @@ impl McpServer {
                             "aspect_type": aspect_name,
                             "aspect_angle": aspect_angle,
                             "orb": orb,
-                            "applying": t_speed > 0.0,
+                            "applying": applying,
                         }));
                     }
                 }
@@ -1740,29 +1770,24 @@ impl McpServer {
         let provider = AnalyticalProvider;
 
         // Map body name strings to (name, Body) pairs for use with AnalyticalProvider.
-        let all_bodies: &[(&str, Body)] = &[
-            ("Sun", Body::Sun),
-            ("Moon", Body::Moon),
-            ("Mercury", Body::Mercury),
-            ("Venus", Body::Venus),
-            ("Mars", Body::Mars),
-            ("Jupiter", Body::Jupiter),
-            ("Saturn", Body::Saturn),
-            ("MeanNode", Body::MeanNode),
-            ("TrueNode", Body::TrueNode),
-            ("TrueNodeOsculating", Body::TrueNodeOsculating),
-        ];
+        let all_bodies: &[(&str, Body)] = &SEARCH_TRANSIT_BODIES;
 
         // Determine which bodies to track.
+        //
+        // A body named twice is scanned once, at its first position: each entry
+        // costs a full scan of the window and a second one finds the same
+        // events again.
         let transiting_bodies: Vec<(String, usize)> = if let Some(ref requested) = input.bodies {
+            let mut seen = [false; SEARCH_TRANSIT_BODIES.len()];
             requested
                 .iter()
                 .filter_map(|req_name| {
                     all_bodies
                         .iter()
                         .position(|(n, _)| n.eq_ignore_ascii_case(req_name))
-                        .map(|idx| (all_bodies[idx].0.to_owned(), idx))
                 })
+                .filter(|&idx| !std::mem::replace(&mut seen[idx], true))
+                .map(|idx| (all_bodies[idx].0.to_owned(), idx))
                 .collect()
         } else {
             all_bodies
@@ -1782,14 +1807,18 @@ impl McpServer {
         ];
 
         let aspect_types: Vec<(String, f64)> = if let Some(ref requested) = input.aspects {
+            // Deduplicated like the bodies above: a repeated aspect name would
+            // multiply the scan and report every event again.
+            let mut seen = vec![false; all_aspects.len()];
             requested
                 .iter()
                 .filter_map(|req_name| {
                     all_aspects
                         .iter()
-                        .find(|(n, _)| n.eq_ignore_ascii_case(req_name))
-                        .map(|(n, a)| ((*n).to_owned(), *a))
+                        .position(|(n, _)| n.eq_ignore_ascii_case(req_name))
                 })
+                .filter(|&idx| !std::mem::replace(&mut seen[idx], true))
+                .map(|idx| (all_aspects[idx].0.to_owned(), all_aspects[idx].1))
                 .collect()
         } else {
             all_aspects
@@ -3189,6 +3218,232 @@ mod tests {
         assert!(
             data["events"].is_array(),
             "expected events array in response"
+        );
+    }
+
+    // ── internal audit: bounded inputs, applying, planet_longitude ────────────
+
+    /// Call a tool and return its parsed text payload, asserting success.
+    fn call_ok(tool: &str, arguments: serde_json::Value) -> serde_json::Value {
+        let req = serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": tool, "arguments": arguments}
+        });
+        let val: serde_json::Value =
+            serde_json::from_str(&server().handle_request(&req.to_string())).unwrap();
+        assert!(val["result"]["isError"] != true, "{tool} refused: {val}");
+        let text = val["result"]["content"][0]["text"].as_str().unwrap();
+        serde_json::from_str(text).unwrap()
+    }
+
+    /// Call a tool and return the tool error's `error_code` and `message`.
+    fn call_refused(tool: &str, arguments: serde_json::Value) -> (String, String) {
+        let req = serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": tool, "arguments": arguments}
+        });
+        let val: serde_json::Value =
+            serde_json::from_str(&server().handle_request(&req.to_string())).unwrap();
+        let err = tool_error(&val);
+        (
+            err["error_code"].as_str().unwrap().to_owned(),
+            err["message"].as_str().unwrap().to_owned(),
+        )
+    }
+
+    #[test]
+    fn search_transits_scans_a_repeated_body_once() {
+        // The Moon crosses about 40 degrees in three days, so five natal points
+        // 72 degrees apart guarantee events to compare.
+        let natal: Vec<_> = (0..5)
+            .map(|i| serde_json::json!({"name": format!("P{i}"), "longitude": f64::from(i) * 72.0}))
+            .collect();
+        let run = |bodies: serde_json::Value| {
+            call_ok(
+                "search_transits",
+                serde_json::json!({
+                    "natal_positions": natal, "start_jd": 2_451_545.0, "end_jd": 2_451_548.0,
+                    "bodies": bodies, "max_orb": 5.0,
+                }),
+            )
+        };
+        let once = run(serde_json::json!(["Moon"]));
+        let repeated = run(serde_json::json!(["Moon", "moon", "MOON"]));
+        assert!(
+            once["event_count"].as_u64().unwrap() > 0,
+            "no events to compare: {once}"
+        );
+        assert_eq!(once["events"], repeated["events"]);
+    }
+
+    #[test]
+    fn search_transits_rejects_oversized_lists() {
+        let natal = serde_json::json!([{"name": "Mars", "longitude": 45.0}]);
+        let (code, message) = call_refused(
+            "search_transits",
+            serde_json::json!({
+                "natal_positions": natal, "start_jd": 2_451_545.0, "end_jd": 2_451_546.0,
+                "bodies": vec!["Saturn"; 11],
+            }),
+        );
+        assert_eq!(code, "INVALID_PARAMETER");
+        assert!(message.contains("bodies"), "{message}");
+
+        let many = vec![serde_json::json!({"name": "Mars", "longitude": 45.0}); 65];
+        let (code, message) = call_refused(
+            "search_transits",
+            serde_json::json!({
+                "natal_positions": many, "start_jd": 2_451_545.0, "end_jd": 2_451_546.0,
+            }),
+        );
+        assert_eq!(code, "INVALID_PARAMETER");
+        assert!(message.contains("natal_positions"), "{message}");
+    }
+
+    #[test]
+    fn search_transits_body_table_length_is_the_bodies_cap() {
+        assert_eq!(
+            SEARCH_TRANSIT_BODIES.len(),
+            crate::tools::search_transits::MAX_TRANSIT_BODIES
+        );
+        let mut names: Vec<_> = SEARCH_TRANSIT_BODIES.iter().map(|(n, _)| *n).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(
+            names.len(),
+            SEARCH_TRANSIT_BODIES.len(),
+            "the table names a body twice"
+        );
+    }
+
+    #[test]
+    fn compute_synastry_rejects_an_oversized_chart() {
+        let chart: serde_json::Map<String, serde_json::Value> = (0..65)
+            .map(|i| (format!("P{i}"), serde_json::json!(10.0)))
+            .collect();
+        let (code, message) = call_refused(
+            "compute_synastry",
+            serde_json::json!({"chart_a": chart, "chart_b": {"Moon": 130.0}}),
+        );
+        assert_eq!(code, "INVALID_PARAMETER");
+        assert!(message.contains("chart_a"), "{message}");
+    }
+
+    fn vargas_args(divisions: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({
+            "julian_day": 2_451_545.0, "latitude": 28.6, "longitude": 77.2,
+            "planet_longitude": 45.0, "divisions": divisions,
+        })
+    }
+
+    #[test]
+    fn compute_vargas_answers_a_repeated_division_once_in_first_order() {
+        // "d9", "D9" and "navamsha" are one division; the first spelling is kept.
+        let out = call_ok(
+            "compute_vargas",
+            vargas_args(serde_json::json!([
+                "D9", "D1", "d9", "navamsha", "D9", "rashi"
+            ])),
+        );
+        let codes: Vec<&str> = out["vargas"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v["division"].as_str().unwrap())
+            .collect();
+        assert_eq!(codes, ["D9", "D1"]);
+    }
+
+    #[test]
+    fn compute_vargas_rejects_more_than_sixteen_distinct_divisions() {
+        let seventeen: Vec<String> = (1..=17).map(|n| format!("D{n}")).collect();
+        let (code, message) = call_refused("compute_vargas", vargas_args(seventeen.into()));
+        assert_eq!(code, "INVALID_PARAMETER");
+        assert!(message.contains("divisions"), "{message}");
+    }
+
+    #[test]
+    fn compute_vargas_rejects_planet_longitude_outside_zero_to_360() {
+        for bad in [-10.0, 360.0, 400.0] {
+            let mut args = vargas_args(serde_json::json!(["D9"]));
+            args["planet_longitude"] = serde_json::json!(bad);
+            let (code, message) = call_refused("compute_vargas", args);
+            assert_eq!(code, "INVALID_PARAMETER", "planet_longitude {bad}");
+            assert!(message.contains("planet_longitude"), "{message}");
+        }
+    }
+
+    /// `applying` must mean what the schema says: the aspect is closing. The
+    /// reference here is the tool's own output a moment later, so the check
+    /// does not restate the implementation: a row is applying exactly when the
+    /// same row's orb is smaller one `STEP` on.
+    #[test]
+    fn compute_transit_applying_matches_the_orb_a_moment_later() {
+        const STEP: f64 = 0.001;
+        let at = |transit_jd: f64| {
+            call_ok(
+                "compute_transit",
+                serde_json::json!({
+                    "natal_jd": 2_451_545.0, "natal_lat": 28.6, "natal_lon": 77.2,
+                    "transit_jd": transit_jd,
+                }),
+            )
+        };
+        let key = |r: &serde_json::Value| {
+            format!(
+                "{}|{}|{}",
+                r["transit_body"], r["natal_body"], r["aspect_type"]
+            )
+        };
+        let (mut closing, mut opening, mut direct_past_exact) = (0, 0, 0);
+        for k in 0..60 {
+            let jd = 2_452_000.0 + f64::from(k) * 5.3;
+            let (now, later) = (at(jd), at(jd + STEP));
+            for row in now["transit_natal_aspects"].as_array().unwrap() {
+                let Some(next) = later["transit_natal_aspects"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|r| key(r) == key(row))
+                else {
+                    continue;
+                };
+                let speed = now["transit_positions"]
+                    [row["transit_body_index"].as_u64().unwrap() as usize]["speed"]
+                    .as_f64()
+                    .unwrap();
+                let orb = row["orb"].as_f64().unwrap();
+                // Skip rows that could pass through exact inside the step.
+                if orb < 5.0 * speed.abs() * STEP {
+                    continue;
+                }
+                let shrinking = next["orb"].as_f64().unwrap() < orb;
+                assert_eq!(
+                    row["applying"].as_bool().unwrap(),
+                    shrinking,
+                    "jd {jd}: {row} (speed {speed}); orb a moment later {}",
+                    next["orb"]
+                );
+                if shrinking {
+                    closing += 1;
+                } else {
+                    opening += 1;
+                    if speed > 0.0 {
+                        direct_past_exact += 1;
+                    }
+                }
+            }
+        }
+        // Could this check have gone red? It needs rows of both kinds, and a
+        // direct body that has passed exact, which the old `speed > 0` rule
+        // reported as applying.
+        assert!(
+            closing > 5 && opening > 5,
+            "closing {closing}, opening {opening}"
+        );
+        assert!(
+            direct_past_exact > 0,
+            "no direct body past exact was sampled"
         );
     }
 

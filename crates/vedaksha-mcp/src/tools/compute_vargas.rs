@@ -29,6 +29,8 @@ pub struct ComputeVargasInput {
     /// because none of the three is defined without knowing which body it is.
     pub planet_longitude: Option<f64>,
     /// List of varga division codes to compute, e.g. `["D1", "D9", "D10"]`.
+    /// A repeated code is answered once, at its first position; at most
+    /// [`MAX_DIVISIONS`] distinct codes.
     pub divisions: Vec<String>,
     /// Sidereal system to rotate by before dividing. Defaults to `Tropical`,
     /// matching `compute_natal_chart`.
@@ -37,6 +39,11 @@ pub struct ComputeVargasInput {
     /// (default) or `element`. Affects D16, D20, D30 and D45 only.
     pub tradition: Option<String>,
 }
+
+/// Most distinct division codes one call accepts: the sixteen Shodasha vargas,
+/// the whole set the tool knows. A code repeated in the list, in any case, is
+/// answered once and does not count twice.
+pub const MAX_DIVISIONS: usize = 16;
 
 /// The varga traditions this tool accepts.
 pub const TRADITIONS: [&str; 2] = ["modality", "element"];
@@ -79,7 +86,7 @@ pub fn definition() -> super::ToolDefinition {
                 "divisions": {
                     "type": "array",
                     "items": { "type": "string" },
-                    "description": "Varga division codes to compute, e.g. [\"D1\", \"D9\", \"D10\"]",
+                    "description": "Varga division codes to compute, e.g. [\"D1\", \"D9\", \"D10\"]. A repeated code is answered once, at its first position. At most 16 distinct codes, the number of vargas the tool knows.",
                     "minItems": 1
                 },
                 "planet_longitude": {
@@ -132,7 +139,7 @@ pub fn definition() -> super::ToolDefinition {
                 },
                 "vargas": {
                     "type": "array",
-                    "description": "One entry per requested division, in the order requested.",
+                    "description": "One entry per distinct requested division, in the order first requested.",
                     "items": {
                         "type": "object",
                         "properties": {
@@ -209,6 +216,29 @@ pub fn validate(input: &ComputeVargasInput) -> Result<(), McpError> {
                 "division codes must not be empty strings",
             ));
         }
+    }
+
+    // Repeats are dropped by the caller of this function, keeping the first, so
+    // the cap counts distinct codes.
+    let distinct: std::collections::HashSet<String> =
+        input.divisions.iter().map(|d| d.to_lowercase()).collect();
+    if distinct.len() > MAX_DIVISIONS {
+        return Err(McpError::invalid_parameter(
+            "divisions",
+            &format!(
+                "at most {MAX_DIVISIONS} distinct division codes are accepted, got {}",
+                distinct.len()
+            ),
+        ));
+    }
+
+    if let Some(lon) = input.planet_longitude
+        && (!lon.is_finite() || !(0.0..360.0).contains(&lon))
+    {
+        return Err(McpError::invalid_parameter(
+            "planet_longitude",
+            &format!("{lon} must be a finite number in [0, 360)"),
+        ));
     }
 
     if let Some(tradition) = &input.tradition {
@@ -291,6 +321,45 @@ mod tests {
         input.divisions = vec!["D1".into(), String::new()];
         let err = validate(&input).unwrap_err();
         assert_eq!(err.error_code, "INVALID_PARAMETER");
+    }
+
+    #[test]
+    fn validate_caps_distinct_divisions_and_ignores_repeats() {
+        let mut input = valid_input();
+        // 200,000 copies of one code, in mixed case, are one distinct code.
+        input.divisions = (0..200_000)
+            .map(|i| if i % 2 == 0 { "D9" } else { "d9" }.to_string())
+            .collect();
+        assert!(validate(&input).is_ok(), "repeats are not distinct entries");
+
+        // Seventeen distinct spellings exceed the sixteen vargas.
+        input.divisions = (1..=17).map(|n| format!("D{n}")).collect();
+        let err = validate(&input).unwrap_err();
+        assert_eq!(err.error_code, "INVALID_PARAMETER");
+        assert!(err.message.contains("divisions"), "{}", err.message);
+
+        // Sixteen distinct codes are the limit and are accepted.
+        input.divisions.truncate(MAX_DIVISIONS);
+        assert!(validate(&input).is_ok());
+    }
+
+    #[test]
+    fn validate_rejects_planet_longitude_outside_zero_to_360() {
+        for bad in [-10.0, -0.0001, 360.0, 400.0, f64::NAN, f64::INFINITY] {
+            let mut input = valid_input();
+            input.planet_longitude = Some(bad);
+            let err = validate(&input).unwrap_err();
+            assert_eq!(
+                err.error_code, "INVALID_PARAMETER",
+                "planet_longitude {bad}"
+            );
+            assert!(err.message.contains("planet_longitude"), "{}", err.message);
+        }
+        for ok in [0.0, 359.999, 180.0] {
+            let mut input = valid_input();
+            input.planet_longitude = Some(ok);
+            assert!(validate(&input).is_ok(), "planet_longitude {ok}");
+        }
     }
 
     #[test]

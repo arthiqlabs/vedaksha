@@ -10,6 +10,18 @@ use serde::{Deserialize, Serialize};
 
 use crate::validation::{self, McpError};
 
+/// Most natal positions one call accepts. A chart carries the seven grahas, the
+/// lunar nodes and a handful of angles or derived points, so this sits well
+/// above any real chart; the scan cost grows with the list length.
+pub const MAX_NATAL_POSITIONS: usize = 64;
+
+/// Most entries `bodies` may carry: the number of distinct transiting bodies
+/// the tool can serve (the seven grahas, the mean node, the true node and the
+/// osculating true node). A longer list can only repeat a body, and each entry
+/// costs a full scan of the window. The server pins this to its body table
+/// with a test.
+pub const MAX_TRANSIT_BODIES: usize = 10;
+
 /// A natal planet position for transit-to-natal aspect computation.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct NatalPosition {
@@ -33,7 +45,8 @@ pub struct SearchTransitsInput {
     /// not TT, not TDB.
     pub end_jd: f64,
     /// Transiting bodies to include (e.g. `["Mars", "Jupiter"]`).
-    /// Defaults to all planets when absent.
+    /// Defaults to all planets when absent. At most
+    /// [`MAX_TRANSIT_BODIES`] entries; a repeated body is scanned once.
     pub bodies: Option<Vec<String>>,
     /// Aspect types to filter (e.g. `["conjunction", "opposition", "trine"]`).
     /// Defaults to major aspects when absent.
@@ -55,7 +68,7 @@ pub fn definition() -> super::ToolDefinition {
             "properties": {
                 "natal_positions": {
                     "type": "array",
-                    "description": "Array of natal planet positions to check transits against",
+                    "description": "Array of natal planet positions to check transits against. At most 64 entries.",
                     "items": {
                         "type": "object",
                         "properties": {
@@ -70,7 +83,8 @@ pub fn definition() -> super::ToolDefinition {
                         },
                         "required": ["name", "longitude"]
                     },
-                    "minItems": 1
+                    "minItems": 1,
+                    "maxItems": 64
                 },
                 "start_jd": {
                     "type": "number",
@@ -87,7 +101,7 @@ pub fn definition() -> super::ToolDefinition {
                 "bodies": {
                     "type": "array",
                     "items": { "type": "string" },
-                    "description": "Transiting bodies to include. Defaults to all planets."
+                    "description": "Transiting bodies to include. Defaults to all planets. At most 10 entries, the number of distinct bodies the tool can serve; a repeated body is scanned once."
                 },
                 "aspects": {
                     "type": "array",
@@ -187,6 +201,29 @@ pub fn validate(input: &SearchTransitsInput) -> Result<(), McpError> {
         ));
     }
 
+    if input.natal_positions.len() > MAX_NATAL_POSITIONS {
+        return Err(McpError::invalid_parameter(
+            "natal_positions",
+            &format!(
+                "at most {MAX_NATAL_POSITIONS} natal positions are accepted, got {}",
+                input.natal_positions.len()
+            ),
+        ));
+    }
+
+    if let Some(bodies) = &input.bodies
+        && bodies.len() > MAX_TRANSIT_BODIES
+    {
+        return Err(McpError::invalid_parameter(
+            "bodies",
+            &format!(
+                "at most {MAX_TRANSIT_BODIES} bodies are accepted (the number of distinct \
+                 transiting bodies), got {}",
+                bodies.len()
+            ),
+        ));
+    }
+
     for pos in &input.natal_positions {
         if pos.name.is_empty() {
             return Err(McpError::invalid_parameter(
@@ -271,6 +308,29 @@ mod tests {
         input.natal_positions[0].longitude = 400.0;
         let err = validate(&input).unwrap_err();
         assert_eq!(err.error_code, "INVALID_PARAMETER");
+    }
+
+    #[test]
+    fn validate_caps_natal_positions() {
+        let mut input = valid_input();
+        let one = input.natal_positions[0].clone();
+        input.natal_positions = vec![one; MAX_NATAL_POSITIONS];
+        assert!(validate(&input).is_ok(), "the limit itself is accepted");
+        input.natal_positions.push(input.natal_positions[0].clone());
+        let err = validate(&input).unwrap_err();
+        assert_eq!(err.error_code, "INVALID_PARAMETER");
+        assert!(err.message.contains("natal_positions"), "{}", err.message);
+    }
+
+    #[test]
+    fn validate_caps_bodies_at_the_distinct_body_count() {
+        let mut input = valid_input();
+        input.bodies = Some(vec!["Saturn".into(); MAX_TRANSIT_BODIES]);
+        assert!(validate(&input).is_ok(), "the limit itself is accepted");
+        input.bodies = Some(vec!["Saturn".into(); MAX_TRANSIT_BODIES + 1]);
+        let err = validate(&input).unwrap_err();
+        assert_eq!(err.error_code, "INVALID_PARAMETER");
+        assert!(err.message.contains("bodies"), "{}", err.message);
     }
 
     #[test]
