@@ -246,8 +246,13 @@ fn dig_bala_strong_house(planet: Graha) -> u8 {
 /// Maximum (60) when planet is in its strong house.
 /// Minimum (0) when planet is in the opposite house (6 houses away).
 /// Linear interpolation in between.
+///
+/// A `bhava` outside 1-12 scores 0, as in [`kendradi_bala`].
 #[must_use]
 pub fn dig_bala(planet: Graha, bhava: u8) -> f64 {
+    if !(1..=12).contains(&bhava) {
+        return 0.0;
+    }
     let strong = dig_bala_strong_house(planet);
     // Distance in houses (circular, 1-indexed, max 6)
     let raw_dist = bhava.abs_diff(strong);
@@ -292,6 +297,9 @@ fn exaltation_longitude(planet: Graha) -> f64 {
 ///                  360 - |longitude - exaltation_longitude|)
 /// ```
 ///
+/// The longitude is reduced to 0-360 first, so any finite input stays within
+/// 0-60.
+///
 /// This is one of the five sub-components of Sthana Bala, not Sthana Bala
 /// itself. Through v7.1.1 it was exported under the name `sthana_bala` and
 /// took a `sign` argument it discarded; see [`sthana_bala_full`] for the
@@ -299,7 +307,7 @@ fn exaltation_longitude(planet: Graha) -> f64 {
 #[must_use]
 pub fn uccha_bala(planet: Graha, longitude: f64) -> f64 {
     let exalt_lon = exaltation_longitude(planet);
-    let raw_diff = (longitude - exalt_lon).abs();
+    let raw_diff = (longitude.rem_euclid(360.0) - exalt_lon).abs();
     let arc = if raw_diff > 180.0 {
         360.0 - raw_diff
     } else {
@@ -533,10 +541,10 @@ pub fn cheshta_bala(planet: Graha, speed: f64, average_speed: f64) -> f64 {
         return 0.0;
     }
 
-    if speed < 0.0 {
+    if speed.abs() < 0.01 {
+        30.0 // stationary, on either side of zero
+    } else if speed < 0.0 {
         60.0 // retrograde
-    } else if speed.abs() < 0.01 {
-        30.0 // stationary
     } else if speed < average_speed * 0.5 {
         15.0 // slow
     } else if speed > average_speed * 1.5 {
@@ -2282,6 +2290,46 @@ mod tests {
     }
 
     // ── Uccha Bala tests ────────────────────────────────────────────
+
+    #[test]
+    fn dig_bala_out_of_range_bhava_scores_zero_without_underflow() {
+        // 20 is 19 houses from Mercury's strong house 1: the old `12 - 19`
+        // underflowed u8. 0 and 13 are the neighbours of the 1-12 range.
+        for bhava in [0_u8, 13, 20, 255] {
+            for planet in [Graha::Sun, Graha::Mercury, Graha::Saturn] {
+                assert_eq!(dig_bala(planet, bhava), 0.0, "{planet:?} bhava {bhava}");
+            }
+        }
+        // In-range values are untouched.
+        assert_eq!(dig_bala(Graha::Mercury, 1), 60.0);
+        assert_eq!(dig_bala(Graha::Mercury, 12), 50.0);
+    }
+
+    #[test]
+    fn uccha_bala_normalizes_the_longitude() {
+        // The Sun exalts at 10 degrees. 740 = 20 + 2 x 360, so it must score
+        // as 20 degrees does; the unreduced difference gave 183.3 virupas.
+        let at20 = uccha_bala(Graha::Sun, 20.0);
+        assert!((uccha_bala(Graha::Sun, 740.0) - at20).abs() < 1e-9);
+        assert!((uccha_bala(Graha::Sun, -340.0) - at20).abs() < 1e-9);
+        assert!((uccha_bala(Graha::Sun, 370.0) - 60.0).abs() < 1e-9);
+        for lon in [-720.5, -10.0, 359.99, 360.0, 740.0, 1_000_000.0] {
+            for planet in [Graha::Sun, Graha::Moon, Graha::Venus, Graha::Saturn] {
+                let v = uccha_bala(planet, lon);
+                assert!((0.0..=60.0).contains(&v), "{planet:?} at {lon}: {v}");
+            }
+        }
+    }
+
+    #[test]
+    fn cheshta_bala_stationary_band_is_symmetric() {
+        assert_eq!(cheshta_bala(Graha::Mars, -0.005, 0.5), 30.0);
+        assert_eq!(cheshta_bala(Graha::Mars, 0.005, 0.5), 30.0);
+        assert_eq!(cheshta_bala(Graha::Mars, 0.0, 0.5), 30.0);
+        // Outside the band, retrograde is still 60 and slow direct 15.
+        assert_eq!(cheshta_bala(Graha::Mars, -0.02, 0.5), 60.0);
+        assert_eq!(cheshta_bala(Graha::Mars, 0.1, 0.5), 15.0);
+    }
 
     #[test]
     fn uccha_bala_exact_exaltation_is_60() {
