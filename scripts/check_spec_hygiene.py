@@ -140,16 +140,29 @@ def load_allowlist(path: str) -> list[tuple[str, str]]:
     return allows
 
 
+def mask_allowed(line: str, allows: list[tuple[str, str]]) -> str:
+    """Blank out only the spans an allowlist entry matches.
+
+    The allowance covers the quoted anchor or rule phrase it was written for,
+    not the rest of the line: a line that quotes an allowed anchor and also
+    states a shipped constant, or says "the shipped value", must still be
+    scanned for those. Each match is replaced by spaces of equal length so the
+    surrounding text keeps its positions and cannot be glued into a new match.
+    """
+    for allow, _ in allows:
+        line = re.sub(allow, lambda m: " " * len(m.group(0)), line)
+    return line
+
+
 def scan(path: str, patterns: list[str],
          allows: list[tuple[str, str]]) -> list[tuple[int, str, str]]:
     hits = []
     combined = [(p, "value") for p in patterns] + [(p, "phrase") for p in PHRASE_PATTERNS]
     with open(path, encoding="utf-8") as handle:
         for lineno, line in enumerate(handle, 1):
-            if any(re.search(a, line) for a, _ in allows):
-                continue
+            scanned = mask_allowed(line, allows)
             for pattern, kind in combined:
-                if re.search(pattern, line, re.IGNORECASE):
+                if re.search(pattern, scanned, re.IGNORECASE):
                     hits.append((lineno, kind, line.rstrip()))
                     break
     return hits

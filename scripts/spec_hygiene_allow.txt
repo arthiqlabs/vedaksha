@@ -22,7 +22,8 @@
 24°02′31″\.36|360° − SVP, i.e. the Fagan-Bradley anchor restated per his own p.16 rule. Derived from the primary in the line above, not from our code.
 
 # --- rule text ---
-No acceptance test may reference|§0's governing rule; it must name what it forbids.
+No acceptance test may reference the values Vedaksha currently ships|§0's governing rule; it must name what it forbids. The span runs to the end of the forbidden phrase, because only the matched span is exempt from scanning.
 the shipped value once the derived value|§0's explanation of why a declaration is not a control.
+the shipped value to within \*d\*"|§0's quotation of the forbidden sentence form, which necessarily contains the phrase it forbids.
 both the shipped constants and the|Forbidden-inputs list; an instruction not to read a file.
-Explicitly not criteria|§6.5, the list of things that must never be acceptance criteria.
+Explicitly not criteria\.\*\* Agreement with the shipped constants|§6.5, the list of things that must never be acceptance criteria; the span runs through the phrase it names as forbidden.

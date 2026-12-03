@@ -34,9 +34,16 @@ HEAD_BYTES = 400
 
 def main() -> int:
     root = pathlib.Path(__file__).resolve().parent.parent
-    tracked = subprocess.run(
-        ["git", "ls-files"], cwd=root, capture_output=True, text=True, check=True
-    ).stdout.split()
+    # -z: NUL-separated and unquoted. Without it git quotes and octal-escapes
+    # non-ASCII names and a whitespace split breaks a path containing a space,
+    # so such a file would never be found on disk and never be checked.
+    tracked = [
+        rel
+        for rel in subprocess.run(
+            ["git", "ls-files", "-z"], cwd=root, capture_output=True, check=True
+        ).stdout.decode("utf-8", errors="surrogateescape").split("\0")
+        if rel
+    ]
 
     missing = []
     checked = 0
