@@ -102,6 +102,15 @@ class Engine:
 
     def call_json(self, request: dict[str, Any]) -> dict[str, Any]:
         """Send one JSON-RPC 2.0 request object; return the parsed response."""
+        return json.loads(self.call_raw(request))
+
+    def call_raw(self, request: dict[str, Any]) -> str:
+        """Send one JSON-RPC 2.0 request object; return the response text as sent.
+
+        Parsing loses what the text says (``1`` and ``1.0`` both become equal
+        Python numbers, ``-0.0 == 0.0``, key order is dropped), so a check that
+        two builds agree byte for byte needs this, not :meth:`call_json`.
+        """
         req = json.dumps(request).encode()
         with self._lock:
             rptr = self._write(req)
@@ -119,7 +128,7 @@ class Engine:
                 raw = self._read(obuf, got)
             finally:
                 self._free(self._store, obuf, n)
-        return json.loads(raw)
+        return bytes(raw).decode("utf-8")
 
     # -- SPK surface --------------------------------------------------------
 
