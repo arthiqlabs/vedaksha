@@ -102,6 +102,7 @@ pub fn definition() -> super::ToolDefinition {
                 "bodies": {
                     "type": "array",
                     "items": { "type": "string" },
+                    "maxItems": 10,
                     "description": "Transiting bodies to include. Defaults to all planets. At most 10 entries, the number of distinct bodies the tool can serve; a repeated body is scanned once."
                 },
                 "aspects": {

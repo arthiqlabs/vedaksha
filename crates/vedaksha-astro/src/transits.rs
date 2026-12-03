@@ -939,7 +939,7 @@ mod tests {
         }
     }
 
-    /// The Moon, late in a 1-day window: this is the case the audit names. At
+    /// The Moon, late in a 1-day window: this is the internal audit's case. At
     /// 13 deg/day a crossing at phase 0.9 leaves the window's opening sample
     /// 11.7 degrees short, which the old guard (6 degrees at max_orb 1) refused.
     #[test]

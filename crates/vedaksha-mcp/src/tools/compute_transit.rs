@@ -327,7 +327,7 @@ mod tests {
 
     #[test]
     fn direct_body_past_exact_conjunction_is_separating() {
-        // The audit case: 0.5 deg past the natal point, moving forward.
+        // The internal audit's case: 0.5 deg past the natal point, moving forward.
         assert!(!aspect_is_applying(100.5, NATAL, 0.0, 1.0));
     }
 

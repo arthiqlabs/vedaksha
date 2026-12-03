@@ -712,6 +712,11 @@ fn check_calendar(
             "Invalid day {day} for {year}-{month:02}: must be 1 to {days_in_month}"
         ));
     }
+    if year == 1582 && month == 10 && (5..=14).contains(&day) {
+        return Err(format!(
+            "Invalid day {day} for 1582-10: the Gregorian reform dropped 1582-10-05 to 1582-10-14"
+        ));
+    }
     if hour > 23 {
         return Err(format!("Invalid hour {hour}: must be 0 to 23"));
     }
@@ -3212,6 +3217,21 @@ mod input_validation_tests {
         assert!(check_calendar(-3, 2, 29, 0, 0, 0).is_err());
         // The last valid values of every field.
         assert!(check_calendar(2000, 12, 31, 23, 59, 59).is_ok());
+    }
+
+    #[test]
+    fn calendar_check_refuses_the_ten_days_the_gregorian_reform_dropped() {
+        // 1582-10-04 (Julian) is followed by 1582-10-15 (Gregorian); the days
+        // between never existed and `calendar_to_jd` would fold them silently.
+        assert!(check_calendar(1582, 10, 4, 0, 0, 0).is_ok());
+        for day in 5..=14 {
+            assert!(
+                check_calendar(1582, 10, day, 0, 0, 0).is_err(),
+                "1582-10-{day}"
+            );
+        }
+        assert!(check_calendar(1582, 10, 15, 0, 0, 0).is_ok());
+        assert!(check_calendar(1583, 10, 10, 0, 0, 0).is_ok());
     }
 
     #[test]

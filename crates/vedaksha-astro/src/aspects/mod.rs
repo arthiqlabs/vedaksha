@@ -441,7 +441,7 @@ mod tests {
 
     #[test]
     fn trine_seen_from_the_body_behind_is_applying() {
-        // The audit's own example: 0 deg moving at +1 deg/day, 122 deg still.
+        // The internal audit's example: 0 deg moving at +1 deg/day, 122 deg still.
         // The separation is 122 and shrinks toward 120, so the trine applies.
         let aspects = find_aspects(&[pos(0.0, 1.0), pos(122.0, 0.0)], AspectType::MAJOR, 1.0);
         assert_eq!(

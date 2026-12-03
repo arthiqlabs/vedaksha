@@ -66,13 +66,14 @@ release step, which renames this file to `CHANGELOG-vX.Y.Z.md`.
   move with them, for example the panchanga vara and the rahu and gulika kalam
   windows (by 0.06 to 0.14 s at Chennai). The position-only analytical digest
   does not read this function and is unchanged.
-- **Porphyry and Sripathi fall back to equal houses at polar latitudes.**
+- **Porphyry and Sripathi fall back at polar latitudes.**
   Porphyry trisects the forward arcs between the angles and assumes each is
   under 180 degrees. Where the ascendant lies 180 degrees or more ahead of the
   midheaven (RAMC 270, latitude 80, obliquity 23.44) the twelve cusps wrapped
   the zodiac three times while `polar_fallback` stayed false. When any arc
-  reaches 180 degrees both systems now return equal houses with
-  `polar_fallback` true, as Placidus and Koch already do. The trigger is the
+  reaches 180 degrees Porphyry now returns equal houses with
+  `polar_fallback` true, as Placidus and Koch already do, and Sripathi takes its
+  usual midpoints of those cusps and carries the same flag. The trigger is the
   arc, so a polar chart with sound quadrants keeps its trisected cusps.
 
 ## Ephemeris providers (`vedaksha-ephem-core`)
@@ -163,7 +164,9 @@ release step, which renames this file to `CHANGELOG-vX.Y.Z.md`.
 ## MCP server (`vedaksha-mcp`)
 
 - **New input limits.** `search_transits` accepts at most 10 `bodies` and 64
-  `natal_positions`, and scans a body named twice once. `compute_synastry`
+  `natal_positions`, and scans a body named twice once. A repeated `aspects`
+  entry (for example `Trine` and `trine`) is also scanned once, so such a
+  request no longer returns every event twice. `compute_synastry`
   accepts at most 64 entries in each chart. `compute_vargas` answers a division
   named more than once a single time, and a list can name at most 16 distinct
   divisions, the sixteen vargas that exist. Spellings are resolved before they
@@ -194,7 +197,8 @@ release step, which renames this file to `CHANGELOG-vX.Y.Z.md`.
   `[0, 90)`, with the wording `compute_shadbala` uses. `compute_natal_chart`
   also refuses a month, day, hour, minute or second that is not a real clock
   reading, with the leap rule of `calendar_to_jd` (Julian before 1582-10-15,
-  Gregorian after). `sign_name`, `nakshatra_name` and `planet_name` return an
+  Gregorian after), and refuses 1582-10-05 to 1582-10-14, the ten days the
+  Gregorian reform dropped. `sign_name`, `nakshatra_name` and `planet_name` return an
   error for an index past the table instead of trapping. `compute_bhavas`
   refuses planets JSON that is not an object instead of dropping the
   placements.
