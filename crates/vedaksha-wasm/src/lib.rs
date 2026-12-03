@@ -122,8 +122,10 @@ pub fn compute_varga(longitude: f64, varga: &str) -> Result<u8, JsError> {
 /// JSON string with 12 tropical cusp longitudes, ASC, MC.
 ///
 /// # Errors
-/// Errors if `system` is not a recognised house system, or if the cusps cannot be
-/// serialised to JSON.
+/// Errors if `system` is not a recognised house system, if `ramc` is not a
+/// finite number in [0, 360), if `latitude` is not a finite number in
+/// [-90, +90], if `obliquity` is not a finite number in [0, 90), or if the
+/// cusps cannot be serialised to JSON.
 #[wasm_bindgen]
 pub fn compute_houses(
     ramc: f64,
@@ -131,7 +133,20 @@ pub fn compute_houses(
     obliquity: f64,
     system: &str,
 ) -> Result<String, JsError> {
-    let house_system = parse_house_system(system)?;
+    compute_houses_inner(ramc, latitude, obliquity, system).map_err(|e| JsError::new(&e))
+}
+
+fn compute_houses_inner(
+    ramc: f64,
+    latitude: f64,
+    obliquity: f64,
+    system: &str,
+) -> Result<String, String> {
+    let house_system =
+        house_system_from_str(system).map_err(|_| format!("Unknown house system: {system}"))?;
+    check_ramc(ramc)?;
+    check_latitude(latitude)?;
+    check_obliquity(obliquity)?;
     let cusps = vedaksha_astro::houses::compute_houses(ramc, latitude, obliquity, house_system);
 
     let result = serde_json::json!({
@@ -142,7 +157,7 @@ pub fn compute_houses(
         "polar_fallback": cusps.polar_fallback,
     });
 
-    serde_json::to_string(&result).map_err(|e| JsError::new(&e.to_string()))
+    serde_json::to_string(&result).map_err(|e| e.to_string())
 }
 
 /// Find aspects between a set of planetary positions.
@@ -264,30 +279,52 @@ pub fn get_sign(longitude: f64) -> String {
 /// Get localized name for a planet.
 ///
 /// # Errors
-/// Errors if `language` is not a supported locale code.
+/// Errors if `language` is not a supported locale code, or if `index` is 9 or
+/// more.
 #[wasm_bindgen]
 pub fn planet_name(index: usize, language: &str) -> Result<String, JsError> {
-    let lang = parse_language(language)?;
+    planet_name_inner(index, language).map_err(|e| JsError::new(&e))
+}
+
+fn planet_name_inner(index: usize, language: &str) -> Result<String, String> {
+    let lang = language_from_str(language).map_err(|_| format!("Unknown language: {language}"))?;
+    check_index("planet", index, vedaksha::locale::planets::PLANET_COUNT)?;
     Ok(vedaksha::locale::planets::planet_name(index, lang).to_string())
 }
 
 /// Get localized name for a zodiac sign.
 ///
 /// # Errors
-/// Errors if `language` is not a supported locale code.
+/// Errors if `language` is not a supported locale code, or if `index` is 12 or
+/// more.
 #[wasm_bindgen]
 pub fn sign_name(index: usize, language: &str) -> Result<String, JsError> {
-    let lang = parse_language(language)?;
+    sign_name_inner(index, language).map_err(|e| JsError::new(&e))
+}
+
+fn sign_name_inner(index: usize, language: &str) -> Result<String, String> {
+    let lang = language_from_str(language).map_err(|_| format!("Unknown language: {language}"))?;
+    check_index("sign", index, vedaksha::locale::signs::SIGN_COUNT)?;
     Ok(vedaksha::locale::signs::sign_name(index, lang).to_string())
 }
 
 /// Get localized name for a nakshatra.
 ///
 /// # Errors
-/// Errors if `language` is not a supported locale code.
+/// Errors if `language` is not a supported locale code, or if `index` is 27 or
+/// more.
 #[wasm_bindgen]
 pub fn nakshatra_name(index: usize, language: &str) -> Result<String, JsError> {
-    let lang = parse_language(language)?;
+    nakshatra_name_inner(index, language).map_err(|e| JsError::new(&e))
+}
+
+fn nakshatra_name_inner(index: usize, language: &str) -> Result<String, String> {
+    let lang = language_from_str(language).map_err(|_| format!("Unknown language: {language}"))?;
+    check_index(
+        "nakshatra",
+        index,
+        vedaksha::locale::nakshatras::NAKSHATRA_COUNT,
+    )?;
     Ok(vedaksha::locale::nakshatras::nakshatra_name(index, lang).to_string())
 }
 
@@ -348,6 +385,11 @@ fn body_from_name(name: &str) -> Option<vedaksha_ephem_core::bodies::Body> {
         "truenode" | "true_node" => Some(Body::TrueNode),
         "truenodeosculating" | "true_node_osculating" | "osculating_node" => {
             Some(Body::TrueNodeOsculating)
+        }
+        "meansouthnode" | "mean_south_node" | "ketu" => Some(Body::MeanSouthNode),
+        "truesouthnode" | "true_south_node" => Some(Body::TrueSouthNode),
+        "truesouthnodeosculating" | "true_south_node_osculating" | "osculating_south_node" => {
+            Some(Body::TrueSouthNodeOsculating)
         }
         _ => None,
     }
@@ -458,6 +500,14 @@ fn compute_natal_chart_inner(input: NatalChartInput) -> Result<String, String> {
         .map_err(|_| format!("Unknown house system: {}", input.house_system))?;
 
     // Calendar to JD (UTC)
+    check_calendar(
+        input.year,
+        input.month,
+        input.day,
+        input.hour,
+        input.minute,
+        input.second,
+    )?;
     let day_fraction = input.day as f64
         + input.hour as f64 / 24.0
         + input.minute as f64 / 1440.0
@@ -472,6 +522,9 @@ fn compute_natal_chart_inner(input: NatalChartInput) -> Result<String, String> {
             "Date out of range: JD {jd:.1} outside [{jd_min:.0}, {jd_max:.0}]"
         ));
     }
+
+    check_latitude(input.latitude)?;
+    check_longitude(input.longitude)?;
 
     // Resolve bodies
     let body_names = if input.bodies.is_empty() {
@@ -571,8 +624,104 @@ fn house_system_from_str(s: &str) -> Result<vedaksha_astro::houses::HouseSystem,
     }
 }
 
-fn parse_house_system(s: &str) -> Result<vedaksha_astro::houses::HouseSystem, JsError> {
-    house_system_from_str(s).map_err(|_| JsError::new(&format!("Unknown house system: {s}")))
+/// Latitude in degrees. The message is the MCP `compute_shadbala` tool's, so
+/// every surface refuses the same input in the same words.
+fn check_latitude(latitude: f64) -> Result<(), String> {
+    if !latitude.is_finite() || !(-90.0..=90.0).contains(&latitude) {
+        return Err(format!(
+            "Latitude {latitude} is outside valid range [-90, +90]"
+        ));
+    }
+    Ok(())
+}
+
+/// Longitude in degrees, east positive (same wording as [`check_latitude`]).
+fn check_longitude(longitude: f64) -> Result<(), String> {
+    if !longitude.is_finite() || !(-180.0..=180.0).contains(&longitude) {
+        return Err(format!(
+            "Longitude {longitude} is outside valid range [-180, +180]"
+        ));
+    }
+    Ok(())
+}
+
+/// Right ascension of the MC in degrees, [0, 360) as the engine documents it.
+fn check_ramc(ramc: f64) -> Result<(), String> {
+    if !ramc.is_finite() || !(0.0..360.0).contains(&ramc) {
+        return Err(format!("RAMC {ramc} is outside valid range [0, 360)"));
+    }
+    Ok(())
+}
+
+/// Obliquity of the ecliptic in degrees. The house formulas take its tangent
+/// and cosine, which are undefined from 90 degrees up; the real value is near
+/// 23.4.
+fn check_obliquity(obliquity: f64) -> Result<(), String> {
+    if !obliquity.is_finite() || !(0.0..90.0).contains(&obliquity) {
+        return Err(format!(
+            "Obliquity {obliquity} is outside valid range [0, 90)"
+        ));
+    }
+    Ok(())
+}
+
+/// A table index below `count`. The locale tables index directly, so an
+/// index past the end would trap the wasm module instead of returning an error.
+fn check_index(kind: &str, index: usize, count: usize) -> Result<(), String> {
+    if index >= count {
+        return Err(format!(
+            "{kind} index {index} is outside valid range [0, {}]",
+            count - 1
+        ));
+    }
+    Ok(())
+}
+
+/// Whether `year`-`month`-`day` falls in a leap year of the calendar that
+/// `julian::calendar_to_jd` applies: Julian (every fourth year) before
+/// 1582-10-15, Gregorian (century years only when divisible by 400) from it.
+fn is_leap_year(year: i32, month: u32, day: u32) -> bool {
+    if (year, month, day) < (1582, 10, 15) {
+        year.rem_euclid(4) == 0
+    } else {
+        (year.rem_euclid(4) == 0 && year.rem_euclid(100) != 0) || year.rem_euclid(400) == 0
+    }
+}
+
+/// Reject a calendar field that is not a real civil date and clock reading, so
+/// a typo cannot be folded into a different instant by `calendar_to_jd`.
+fn check_calendar(
+    year: i32,
+    month: u32,
+    day: u32,
+    hour: u32,
+    minute: u32,
+    second: u32,
+) -> Result<(), String> {
+    if !(1..=12).contains(&month) {
+        return Err(format!("Invalid month {month}: must be 1 to 12"));
+    }
+    let days_in_month = match month {
+        4 | 6 | 9 | 11 => 30,
+        2 if is_leap_year(year, month, 29) => 29,
+        2 => 28,
+        _ => 31,
+    };
+    if !(1..=days_in_month).contains(&day) {
+        return Err(format!(
+            "Invalid day {day} for {year}-{month:02}: must be 1 to {days_in_month}"
+        ));
+    }
+    if hour > 23 {
+        return Err(format!("Invalid hour {hour}: must be 0 to 23"));
+    }
+    if minute > 59 {
+        return Err(format!("Invalid minute {minute}: must be 0 to 59"));
+    }
+    if second > 59 {
+        return Err(format!("Invalid second {second}: must be 0 to 59"));
+    }
+    Ok(())
 }
 
 /// Parse an ayanamsha name.
@@ -608,10 +757,6 @@ fn language_from_str(s: &str) -> Result<vedaksha::locale::Language, &'static str
         "bn" | "bengali" => Ok(vedaksha::locale::Language::Bengali),
         _ => Err("unknown language"),
     }
-}
-
-fn parse_language(s: &str) -> Result<vedaksha::locale::Language, JsError> {
-    language_from_str(s).map_err(|_| JsError::new(&format!("Unknown language: {s}")))
 }
 
 fn compute_karakas_inner(positions_json: &str, scheme: &str) -> Result<String, String> {
@@ -818,18 +963,8 @@ fn compute_shadbala_inner(input_json: &str) -> Result<String, String> {
             input.julian_day
         ));
     }
-    if !input.latitude.is_finite() || !(-90.0..=90.0).contains(&input.latitude) {
-        return Err(format!(
-            "Latitude {} is outside valid range [-90, +90]",
-            input.latitude
-        ));
-    }
-    if !input.longitude.is_finite() || !(-180.0..=180.0).contains(&input.longitude) {
-        return Err(format!(
-            "Longitude {} is outside valid range [-180, +180]",
-            input.longitude
-        ));
-    }
+    check_latitude(input.latitude)?;
+    check_longitude(input.longitude)?;
     if !input.elevation_m.is_finite() || !(-500.0..=9000.0).contains(&input.elevation_m) {
         return Err(
             "Invalid parameter 'elevation_m': must be a finite number of metres above \
@@ -2118,6 +2253,11 @@ fn compute_bhavas_inner(ascendant: f64, planets_json: &str) -> Result<String, St
     }
     let supplied: serde_json::Value =
         serde_json::from_str(planets_json).map_err(|e| format!("invalid planets JSON: {e}"))?;
+    let serde_json::Value::Object(supplied) = supplied else {
+        return Err(
+            "planets must be a JSON object mapping each graha name to its longitude".to_string(),
+        );
+    };
 
     let chart = compute_bhavas(ascendant);
 
@@ -2135,23 +2275,21 @@ fn compute_bhavas_inner(ascendant: f64, planets_json: &str) -> Result<String, St
         .collect();
 
     let mut placements = Vec::new();
-    if let Some(map) = supplied.as_object() {
-        for (name, value) in map {
-            let lon = value
-                .as_f64()
-                .ok_or_else(|| format!("longitude for '{name}' must be a number"))?;
-            if !lon.is_finite() || !(0.0..360.0).contains(&lon) {
-                return Err(format!(
-                    "longitude for '{name}' must be a finite number in [0, 360)"
-                ));
-            }
-            let sign = vedaksha_astro::dignity::sign_index(lon);
-            placements.push(serde_json::json!({
-                "planet": name,
-                "sign": sign,
-                "bhava": planet_bhava(sign, &chart),
-            }));
+    for (name, value) in &supplied {
+        let lon = value
+            .as_f64()
+            .ok_or_else(|| format!("longitude for '{name}' must be a number"))?;
+        if !lon.is_finite() || !(0.0..360.0).contains(&lon) {
+            return Err(format!(
+                "longitude for '{name}' must be a finite number in [0, 360)"
+            ));
         }
+        let sign = vedaksha_astro::dignity::sign_index(lon);
+        placements.push(serde_json::json!({
+            "planet": name,
+            "sign": sign,
+            "bhava": planet_bhava(sign, &chart),
+        }));
     }
 
     let out = serde_json::json!({
@@ -2897,5 +3035,246 @@ mod panchanga_drishti_bhava_tests {
     fn compute_bhavas_inner_rejects_bad_input() {
         assert!(compute_bhavas_inner(360.0, "{}").is_err());
         assert!(compute_bhavas_inner(10.0, "not json").is_err());
+    }
+}
+
+#[cfg(test)]
+mod input_validation_tests {
+    use super::*;
+
+    fn natal(
+        year: i32,
+        month: u32,
+        day: u32,
+        hour: u32,
+        minute: u32,
+        second: u32,
+    ) -> NatalChartInput {
+        NatalChartInput {
+            year,
+            month,
+            day,
+            hour,
+            minute,
+            second,
+            latitude: 28.6139,
+            longitude: 77.209,
+            ayanamsha: "Lahiri".to_string(),
+            house_system: "Placidus".to_string(),
+            bodies: vec!["Sun".into()],
+        }
+    }
+
+    #[test]
+    fn compute_houses_refuses_a_non_finite_or_out_of_range_input() {
+        let ok = compute_houses_inner(100.0, 28.6, 23.44, "Placidus").unwrap();
+        let v: serde_json::Value = serde_json::from_str(&ok).unwrap();
+        assert!(v["asc"].as_f64().is_some_and(f64::is_finite));
+
+        for lat in [120.0, -90.5, f64::NAN, f64::INFINITY] {
+            let err = compute_houses_inner(100.0, lat, 23.44, "Placidus").unwrap_err();
+            assert_eq!(
+                err,
+                format!("Latitude {lat} is outside valid range [-90, +90]")
+            );
+        }
+        for ramc in [360.0, -0.5, f64::NAN, f64::NEG_INFINITY] {
+            let err = compute_houses_inner(ramc, 28.6, 23.44, "Placidus").unwrap_err();
+            assert_eq!(err, format!("RAMC {ramc} is outside valid range [0, 360)"));
+        }
+        for eps in [90.0, -1.0, f64::NAN, f64::INFINITY] {
+            let err = compute_houses_inner(100.0, 28.6, eps, "Placidus").unwrap_err();
+            assert_eq!(
+                err,
+                format!("Obliquity {eps} is outside valid range [0, 90)")
+            );
+        }
+        // The poles themselves are inside the documented range.
+        assert!(compute_houses_inner(100.0, 90.0, 23.44, "Equal").is_ok());
+    }
+
+    #[test]
+    fn compute_natal_chart_refuses_an_out_of_range_place() {
+        for lat in [95.0, -91.0, f64::NAN, f64::INFINITY] {
+            let mut input = natal(2000, 1, 1, 12, 0, 0);
+            input.latitude = lat;
+            let err = compute_natal_chart_inner(input).unwrap_err();
+            assert_eq!(
+                err,
+                format!("Latitude {lat} is outside valid range [-90, +90]")
+            );
+        }
+        for lon in [500.0, -180.5, f64::NAN, f64::NEG_INFINITY] {
+            let mut input = natal(2000, 1, 1, 12, 0, 0);
+            input.longitude = lon;
+            let err = compute_natal_chart_inner(input).unwrap_err();
+            assert_eq!(
+                err,
+                format!("Longitude {lon} is outside valid range [-180, +180]")
+            );
+        }
+        assert!(compute_natal_chart_inner(natal(2000, 1, 1, 12, 0, 0)).is_ok());
+    }
+
+    #[test]
+    fn compute_natal_chart_refuses_an_impossible_calendar_date() {
+        for (y, mo, d, h, mi, s, want) in [
+            (2000, 13, 1, 12, 0, 0, "Invalid month 13: must be 1 to 12"),
+            (2000, 0, 1, 12, 0, 0, "Invalid month 0: must be 1 to 12"),
+            (
+                2000,
+                1,
+                0,
+                12,
+                0,
+                0,
+                "Invalid day 0 for 2000-01: must be 1 to 31",
+            ),
+            (
+                2000,
+                4,
+                31,
+                12,
+                0,
+                0,
+                "Invalid day 31 for 2000-04: must be 1 to 30",
+            ),
+            (
+                2000,
+                1,
+                45,
+                99,
+                0,
+                0,
+                "Invalid day 45 for 2000-01: must be 1 to 31",
+            ),
+            (
+                2001,
+                2,
+                29,
+                12,
+                0,
+                0,
+                "Invalid day 29 for 2001-02: must be 1 to 28",
+            ),
+            (
+                1900,
+                2,
+                29,
+                12,
+                0,
+                0,
+                "Invalid day 29 for 1900-02: must be 1 to 28",
+            ),
+            (
+                2000,
+                2,
+                30,
+                12,
+                0,
+                0,
+                "Invalid day 30 for 2000-02: must be 1 to 29",
+            ),
+            (2000, 1, 1, 24, 0, 0, "Invalid hour 24: must be 0 to 23"),
+            (2000, 1, 1, 12, 60, 0, "Invalid minute 60: must be 0 to 59"),
+            (2000, 1, 1, 12, 0, 60, "Invalid second 60: must be 0 to 59"),
+        ] {
+            let err = compute_natal_chart_inner(natal(y, mo, d, h, mi, s)).unwrap_err();
+            assert_eq!(err, want, "{y}-{mo}-{d} {h}:{mi}:{s}");
+        }
+    }
+
+    #[test]
+    fn calendar_check_follows_the_leap_rule_of_calendar_to_jd() {
+        // Gregorian: 2000 and 2024 are leap years, 1900 and 2100 are not.
+        for (year, leap) in [
+            (2000, true),
+            (2024, true),
+            (1900, false),
+            (2100, false),
+            (2023, false),
+        ] {
+            assert_eq!(check_calendar(year, 2, 29, 0, 0, 0).is_ok(), leap, "{year}");
+        }
+        // Julian before 1582-10-15, the same cutover `calendar_to_jd` uses: every
+        // fourth year is a leap year, so 1500 is and 1501 is not.
+        assert!(check_calendar(1500, 2, 29, 0, 0, 0).is_ok());
+        assert!(check_calendar(1501, 2, 29, 0, 0, 0).is_err());
+        // The proleptic negative years follow the same four-year rule.
+        assert!(check_calendar(-4, 2, 29, 0, 0, 0).is_ok());
+        assert!(check_calendar(-3, 2, 29, 0, 0, 0).is_err());
+        // The last valid values of every field.
+        assert!(check_calendar(2000, 12, 31, 23, 59, 59).is_ok());
+    }
+
+    #[test]
+    fn locale_name_wrappers_refuse_an_index_past_the_table() {
+        assert!(sign_name_inner(11, "en").is_ok());
+        assert_eq!(
+            sign_name_inner(12, "en").unwrap_err(),
+            "sign index 12 is outside valid range [0, 11]"
+        );
+        assert!(sign_name_inner(usize::MAX, "hi").is_err());
+        assert!(nakshatra_name_inner(26, "en").is_ok());
+        assert_eq!(
+            nakshatra_name_inner(27, "en").unwrap_err(),
+            "nakshatra index 27 is outside valid range [0, 26]"
+        );
+        assert!(planet_name_inner(8, "en").is_ok());
+        assert_eq!(
+            planet_name_inner(9, "en").unwrap_err(),
+            "planet index 9 is outside valid range [0, 8]"
+        );
+        // A bad language is still reported as one.
+        assert_eq!(
+            sign_name_inner(0, "xx").unwrap_err(),
+            "Unknown language: xx"
+        );
+    }
+
+    #[test]
+    fn compute_bhavas_refuses_planets_that_are_not_an_object() {
+        for bad in [
+            "[]",
+            "5",
+            "null",
+            r#""Mars""#,
+            r#"[{"name":"Mars","longitude":200.4}]"#,
+        ] {
+            let err = compute_bhavas_inner(95.0, bad).unwrap_err();
+            assert_eq!(
+                err, "planets must be a JSON object mapping each graha name to its longitude",
+                "{bad}"
+            );
+        }
+        assert!(compute_bhavas_inner(95.0, "{}").is_ok());
+    }
+
+    #[test]
+    fn the_south_node_bodies_are_reachable_by_name_and_computed() {
+        use vedaksha_ephem_core::bodies::Body;
+        for (name, body) in [
+            ("MeanSouthNode", Body::MeanSouthNode),
+            ("mean_south_node", Body::MeanSouthNode),
+            ("Ketu", Body::MeanSouthNode),
+            ("TrueSouthNode", Body::TrueSouthNode),
+            ("true_south_node", Body::TrueSouthNode),
+            ("TrueSouthNodeOsculating", Body::TrueSouthNodeOsculating),
+            ("true_south_node_osculating", Body::TrueSouthNodeOsculating),
+            ("osculating_south_node", Body::TrueSouthNodeOsculating),
+            ("Rahu", Body::MeanNode),
+        ] {
+            assert_eq!(body_from_name(name), Some(body), "{name}");
+        }
+
+        // The engine computes them: Ketu sits 180 degrees from Rahu.
+        let mut input = natal(2000, 1, 1, 12, 0, 0);
+        input.bodies = vec!["Rahu".into(), "Ketu".into()];
+        let out = compute_natal_chart_inner(input).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        let rahu = v["planets"][0]["longitude"].as_f64().unwrap();
+        let ketu = v["planets"][1]["longitude"].as_f64().unwrap();
+        let gap = (ketu - rahu).rem_euclid(360.0);
+        assert!((gap - 180.0).abs() < 1e-9, "Ketu - Rahu = {gap}");
     }
 }

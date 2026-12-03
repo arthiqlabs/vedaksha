@@ -117,7 +117,7 @@ impl VargaType {
 
     /// The lower-case name [`FromStr`](core::str::FromStr) accepts for this
     /// varga (e.g. `"navamsha"`).
-    const fn lowercase_name(&self) -> &'static str {
+    const fn lowercase_name(self) -> &'static str {
         match self {
             Self::Rashi => "rashi",
             Self::Hora => "hora",
