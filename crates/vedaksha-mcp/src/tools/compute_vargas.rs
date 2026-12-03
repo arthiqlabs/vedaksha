@@ -29,8 +29,8 @@ pub struct ComputeVargasInput {
     /// because none of the three is defined without knowing which body it is.
     pub planet_longitude: Option<f64>,
     /// List of varga division codes to compute, e.g. `["D1", "D9", "D10"]`.
-    /// A repeated code is answered once, at its first position; at most
-    /// [`MAX_DIVISIONS`] distinct codes.
+    /// A division named more than once, by code, alias or case, is answered
+    /// once, at its first position: there are [`MAX_DIVISIONS`] vargas in all.
     pub divisions: Vec<String>,
     /// Sidereal system to rotate by before dividing. Defaults to `Tropical`,
     /// matching `compute_natal_chart`.
@@ -40,10 +40,15 @@ pub struct ComputeVargasInput {
     pub tradition: Option<String>,
 }
 
-/// Most distinct division codes one call accepts: the sixteen Shodasha vargas,
-/// the whole set the tool knows. A code repeated in the list, in any case, is
-/// answered once and does not count twice.
-pub const MAX_DIVISIONS: usize = 16;
+/// Most distinct divisions one call can name: the sixteen Shodasha vargas, the
+/// whole set the tool knows. Spellings are resolved to a varga before they are
+/// counted, so `D9`, `d-9` and `navamsha` are one division, and a list that
+/// names a division more than once, in any spelling, is answered once.
+///
+/// The bound is the engine's own list, so it cannot drift from the set of
+/// vargas the parser accepts. [`resolve_divisions`] enforces it by refusing any
+/// string that names no varga: a seventeenth division does not exist.
+pub const MAX_DIVISIONS: usize = vedaksha_vedic::varga::VargaType::ALL.len();
 
 /// The varga traditions this tool accepts.
 pub const TRADITIONS: [&str; 2] = ["modality", "element"];
@@ -86,7 +91,7 @@ pub fn definition() -> super::ToolDefinition {
                 "divisions": {
                     "type": "array",
                     "items": { "type": "string" },
-                    "description": "Varga division codes to compute, e.g. [\"D1\", \"D9\", \"D10\"]. A repeated code is answered once, at its first position. At most 16 distinct codes, the number of vargas the tool knows.",
+                    "description": "Varga division codes to compute, e.g. [\"D1\", \"D9\", \"D10\"]. A code is a name (navamsha), dN (D9) or d-N (d-9), in any case. A division named more than once, in any spelling, is answered once, at its first position. There are 16 vargas in all.",
                     "minItems": 1
                 },
                 "planet_longitude": {
@@ -192,6 +197,35 @@ pub fn definition() -> super::ToolDefinition {
     }
 }
 
+/// Resolve division codes to vargas through the engine's own parser, keeping
+/// each varga once, at its first position and under the spelling it first had.
+///
+/// `D9`, `d-9` and `navamsha` are one varga, so the result never holds more than
+/// [`MAX_DIVISIONS`] entries however long the input list is.
+///
+/// # Errors
+///
+/// Returns an `INVALID_PARAMETER` error for `divisions` carrying the parser's
+/// own text, `Unknown varga type: {code}`, for the first string that names no
+/// varga.
+pub fn resolve_divisions(
+    divisions: &[String],
+) -> Result<Vec<(String, vedaksha_vedic::varga::VargaType)>, McpError> {
+    let mut seen = std::collections::HashSet::new();
+    let mut resolved = Vec::new();
+    for name in divisions {
+        let varga: vedaksha_vedic::varga::VargaType =
+            name.parse()
+                .map_err(|e: vedaksha_vedic::varga::UnknownVargaType| {
+                    McpError::invalid_parameter("divisions", &e.to_string())
+                })?;
+        if seen.insert(varga) {
+            resolved.push((name.clone(), varga));
+        }
+    }
+    Ok(resolved)
+}
+
 /// Validate all input fields before computation.
 ///
 /// # Errors
@@ -218,19 +252,9 @@ pub fn validate(input: &ComputeVargasInput) -> Result<(), McpError> {
         }
     }
 
-    // Repeats are dropped by the caller of this function, keeping the first, so
-    // the cap counts distinct codes.
-    let distinct: std::collections::HashSet<String> =
-        input.divisions.iter().map(|d| d.to_lowercase()).collect();
-    if distinct.len() > MAX_DIVISIONS {
-        return Err(McpError::invalid_parameter(
-            "divisions",
-            &format!(
-                "at most {MAX_DIVISIONS} distinct division codes are accepted, got {}",
-                distinct.len()
-            ),
-        ));
-    }
+    // The cap counts vargas, not spellings, so the codes are resolved here.
+    // An unknown code is refused now, before any ephemeris work.
+    resolve_divisions(&input.divisions)?;
 
     if let Some(lon) = input.planet_longitude
         && (!lon.is_finite() || !(0.0..360.0).contains(&lon))
@@ -323,24 +347,79 @@ mod tests {
         assert_eq!(err.error_code, "INVALID_PARAMETER");
     }
 
+    /// Every spelling the engine's parser accepts for one varga: its name, `dN`
+    /// and `d-N`.
+    fn spellings(v: vedaksha_vedic::varga::VargaType) -> [String; 3] {
+        let n = v.division();
+        [format!("{v:?}"), format!("D{n}"), format!("d-{n}")]
+    }
+
     #[test]
-    fn validate_caps_distinct_divisions_and_ignores_repeats() {
+    fn validate_counts_vargas_not_spellings() {
+        use vedaksha_vedic::varga::VargaType;
         let mut input = valid_input();
-        // 200,000 copies of one code, in mixed case, are one distinct code.
+
+        // 200,000 copies of one code, in mixed case, are one division.
         input.divisions = (0..200_000)
             .map(|i| if i % 2 == 0 { "D9" } else { "d9" }.to_string())
             .collect();
         assert!(validate(&input).is_ok(), "repeats are not distinct entries");
 
-        // Seventeen distinct spellings exceed the sixteen vargas.
+        // Seventeen different strings, all naming one of the sixteen vargas:
+        // D1 to D60 by code, then one more spelling of D9.
+        input.divisions = VargaType::ALL
+            .iter()
+            .map(|v| format!("D{}", v.division()))
+            .chain(["navamsha".to_string()])
+            .collect();
+        assert_eq!(input.divisions.len(), MAX_DIVISIONS + 1);
+        assert!(
+            validate(&input).is_ok(),
+            "the cap counts vargas after aliases resolve, not spellings"
+        );
+
+        // Three spellings of each of the sixteen vargas: forty-eight strings.
+        input.divisions = VargaType::ALL.iter().flat_map(|v| spellings(*v)).collect();
+        assert_eq!(input.divisions.len(), 3 * MAX_DIVISIONS);
+        assert!(validate(&input).is_ok());
+    }
+
+    #[test]
+    fn resolve_divisions_keeps_each_varga_once_under_its_first_spelling() {
+        use vedaksha_vedic::varga::VargaType;
+        let names = |list: &[&str]| -> Vec<(String, VargaType)> {
+            let owned: Vec<String> = list.iter().map(|s| (*s).to_string()).collect();
+            resolve_divisions(&owned).unwrap()
+        };
+        assert_eq!(
+            names(&["d-9", "D1", "Navamsha", "d9", "RASHI"]),
+            [
+                ("d-9".to_string(), VargaType::Navamsha),
+                ("D1".to_string(), VargaType::Rashi)
+            ]
+        );
+        // Every spelling of every varga resolves, to sixteen entries in all.
+        let all: Vec<String> = VargaType::ALL.iter().flat_map(|v| spellings(*v)).collect();
+        let resolved = resolve_divisions(&all).unwrap();
+        let types: Vec<VargaType> = resolved.iter().map(|(_, v)| *v).collect();
+        assert_eq!(types, VargaType::ALL);
+        assert_eq!(MAX_DIVISIONS, VargaType::ALL.len());
+    }
+
+    #[test]
+    fn validate_refuses_a_division_that_names_no_varga() {
+        // D5 is not a varga, so a list that reaches seventeen codes by adding
+        // one is refused for that code, in the engine parser's words.
+        let mut input = valid_input();
         input.divisions = (1..=17).map(|n| format!("D{n}")).collect();
         let err = validate(&input).unwrap_err();
         assert_eq!(err.error_code, "INVALID_PARAMETER");
         assert!(err.message.contains("divisions"), "{}", err.message);
-
-        // Sixteen distinct codes are the limit and are accepted.
-        input.divisions.truncate(MAX_DIVISIONS);
-        assert!(validate(&input).is_ok());
+        assert!(
+            err.message.contains("Unknown varga type: D5"),
+            "{}",
+            err.message
+        );
     }
 
     #[test]

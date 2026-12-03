@@ -26,33 +26,6 @@ use serde::{Deserialize, Serialize};
 use crate::protocol;
 use crate::validation::McpError;
 
-// ── Varga type parsing ────────────────────────────────────────────────────────
-
-/// Parse a varga division string (e.g. `"D9"`, `"navamsha"`) into a
-/// [`vedaksha_vedic::varga::VargaType`].
-fn parse_varga_type(s: &str) -> Result<vedaksha_vedic::varga::VargaType, String> {
-    use vedaksha_vedic::varga::VargaType;
-    match s.to_lowercase().as_str() {
-        "rashi" | "d1" | "d-1" => Ok(VargaType::Rashi),
-        "hora" | "d2" | "d-2" => Ok(VargaType::Hora),
-        "drekkana" | "d3" | "d-3" => Ok(VargaType::Drekkana),
-        "chaturthamsha" | "d4" | "d-4" => Ok(VargaType::Chaturthamsha),
-        "saptamsha" | "d7" | "d-7" => Ok(VargaType::Saptamsha),
-        "navamsha" | "d9" | "d-9" => Ok(VargaType::Navamsha),
-        "dashamsha" | "d10" | "d-10" => Ok(VargaType::Dashamsha),
-        "dwadashamsha" | "d12" | "d-12" => Ok(VargaType::Dwadashamsha),
-        "shodashamsha" | "d16" | "d-16" => Ok(VargaType::Shodashamsha),
-        "vimshamsha" | "d20" | "d-20" => Ok(VargaType::Vimshamsha),
-        "chaturvimshamsha" | "d24" | "d-24" => Ok(VargaType::ChaturVimshamsha),
-        "saptavimshamsha" | "d27" | "d-27" => Ok(VargaType::Saptavimshamsha),
-        "trimshamsha" | "d30" | "d-30" => Ok(VargaType::Trimshamsha),
-        "khavedamsha" | "d40" | "d-40" => Ok(VargaType::Khavedamsha),
-        "akshavedamsha" | "d45" | "d-45" => Ok(VargaType::Akshavedamsha),
-        "shashtiamsha" | "d60" | "d-60" => Ok(VargaType::Shashtiamsha),
-        _ => Err(format!("Unknown varga type: {s}")),
-    }
-}
-
 /// The transiting bodies `search_transits` can serve, by name. Its length is
 /// the `bodies` cap in the tool's validation, so a longer list can only repeat
 /// a body, and the type ties the two together at compile time.
@@ -1533,16 +1506,9 @@ impl McpServer {
         //
         // A division named twice, by code or by alias, is answered once, at its
         // first position and under the spelling it first had. `validate` has
-        // already bounded the number of distinct codes.
-        let mut seen = std::collections::HashSet::new();
-        let mut divisions: Vec<(String, vedaksha_vedic::varga::VargaType)> = Vec::new();
-        for name in &input.divisions {
-            let varga =
-                parse_varga_type(name).map_err(|e| McpError::invalid_parameter("divisions", &e))?;
-            if seen.insert(varga) {
-                divisions.push((name.clone(), varga));
-            }
-        }
+        // already refused any string that names no varga, so the list holds
+        // at most one entry per varga.
+        let divisions = crate::tools::compute_vargas::resolve_divisions(&input.divisions)?;
 
         // A bare longitude names no graha, so it has no dignity, and there is
         // no lagna to count a bhava from. It gets the same envelope with those
@@ -3355,11 +3321,34 @@ mod tests {
     }
 
     #[test]
-    fn compute_vargas_rejects_more_than_sixteen_distinct_divisions() {
+    fn compute_vargas_counts_the_cap_after_alias_resolution() {
+        use vedaksha_vedic::varga::VargaType;
+        // Seventeen different strings, all naming one of the sixteen vargas:
+        // each by its dN code, then "navamsha" for a second time.
+        let spellings: Vec<String> = VargaType::ALL
+            .iter()
+            .map(|v| format!("D{}", v.division()))
+            .chain(["navamsha".to_string()])
+            .collect();
+        assert_eq!(spellings.len(), 17);
+        let out = call_ok("compute_vargas", vargas_args(spellings.into()));
+        let codes: Vec<&str> = out["vargas"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v["division"].as_str().unwrap())
+            .collect();
+        assert_eq!(codes.len(), 16, "{codes:?}");
+        assert_eq!(codes[5], "D9", "navamsha is D9, answered once");
+    }
+
+    #[test]
+    fn compute_vargas_refuses_an_unknown_division_in_the_parsers_words() {
         let seventeen: Vec<String> = (1..=17).map(|n| format!("D{n}")).collect();
         let (code, message) = call_refused("compute_vargas", vargas_args(seventeen.into()));
         assert_eq!(code, "INVALID_PARAMETER");
         assert!(message.contains("divisions"), "{message}");
+        assert!(message.contains("Unknown varga type: D5"), "{message}");
     }
 
     #[test]
