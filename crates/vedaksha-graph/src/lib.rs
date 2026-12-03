@@ -44,4 +44,4 @@ pub use ids::NodeId;
 pub use ontology::{Edge, EdgeProperties, EdgeType, Node, NodeProperties, NodeType};
 
 #[cfg(feature = "from-chart")]
-pub use from_chart::chart_to_graph;
+pub use from_chart::{chart_to_graph, try_chart_to_graph};
