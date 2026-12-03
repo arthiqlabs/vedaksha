@@ -1813,13 +1813,13 @@ impl McpServer {
         // Closure: look up body longitude from AnalyticalProvider by index.
         //
         // Position only. `search_transits` takes longitude and nothing else —
-        // its `applying` flag comes from comparing successive orbs, not from a
-        // speed — so skip the two extra half-day evaluations that
-        // `apparent_position`'s central-difference `longitude_speed` needs and
-        // use `ecliptic_position` (≈3× cheaper per step). Same reasoning, and
-        // the same call, as `call_search_muhurta` below; the returned
-        // `.longitude` is the identical value `apparent_position` would have
-        // put in `.ecliptic.longitude`.
+        // its `applying` flag is read from successive orbs, not from a speed,
+        // and is true for every event it returns — so skip the two extra
+        // half-day evaluations that `apparent_position`'s central-difference
+        // `longitude_speed` needs and use `ecliptic_position` (≈3× cheaper per
+        // step). Same reasoning, and the same call, as `call_search_muhurta`
+        // below; the returned `.longitude` is the identical value
+        // `apparent_position` would have put in `.ecliptic.longitude`.
         //
         // The Moon and the Sun come from interpolated walks over the span, a
         // day either side for the coarse step's first and last brackets. The

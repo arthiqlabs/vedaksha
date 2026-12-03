@@ -28,7 +28,13 @@ pub struct TransitEvent {
     pub aspect_type: String,
     /// Exact Julian Day of the aspect.
     pub exact_jd: f64,
-    /// Whether the transit is applying (`true`) or separating (`false`) at the exact moment.
+    /// Whether the orb is closing at the exact moment.
+    ///
+    /// Always `true` for an event [`search_transits`] returns. An event is an
+    /// exact crossing, and the orb can only reach zero by closing, so no
+    /// separating event exists to report. The field is kept so that this type
+    /// and the tool output built from it keep their shape. A flag that varies
+    /// is the one the `compute_transit` tool gives for an arbitrary moment.
     pub applying: bool,
     /// Orb at the exact moment (should be ~0).
     pub exact_orb: f64,

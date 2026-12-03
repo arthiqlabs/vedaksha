@@ -62,7 +62,8 @@ pub fn definition() -> super::ToolDefinition {
         name: "search_transits",
         description: "Search for transiting planet–natal planet aspects within a time window. \
             Supply natal positions and a Julian Day range; receive a list of exact transit \
-            moments with aspect type, orb, and applying/separating status.",
+            moments with aspect type and orb. Every event is an exact crossing, so its applying \
+            flag is always true.",
         input_schema: serde_json::json!({
             "type": "object",
             "properties": {
@@ -163,7 +164,7 @@ pub fn definition() -> super::ToolDefinition {
                             },
                             "applying": {
                                 "type": "boolean",
-                                "description": "True when the aspect is closing at that moment."
+                                "description": "Always true. An event is an exact crossing, and the orb closes into every crossing, so no separating event is returned. The field is kept so the output keeps its shape. For a flag that varies, see compute_transit, which reports applying at an arbitrary moment."
                             }
                         },
                         "required": [
