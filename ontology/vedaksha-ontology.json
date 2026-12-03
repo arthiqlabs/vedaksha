@@ -49,11 +49,6 @@
       "properties": ["lord", "level", "start_jd", "end_jd", "duration_days"]
     },
     {
-      "name": "Yoga",
-      "description": "A Vedic planetary combination",
-      "properties": ["name", "yoga_type", "description"]
-    },
-    {
       "name": "FixedStar",
       "description": "A fixed star from the Hipparcos catalog (global)",
       "properties": ["name", "longitude", "latitude", "magnitude"],
@@ -72,8 +67,7 @@
     {"name": "IN_NAKSHATRA", "from": "Planet", "to": "Nakshatra", "description": "Planet is in a nakshatra"},
     {"name": "CONJUNCT_STAR", "from": "Planet", "to": "FixedStar", "description": "Planet conjuncts a fixed star", "properties": ["orb"]},
     {"name": "DASHA_LORD", "from": "DashaPeriod", "to": "Planet", "description": "Dasha period is ruled by a planet"},
-    {"name": "CONTAINS_PERIOD", "from": "DashaPeriod", "to": "DashaPeriod", "description": "Parent period contains child period"},
-    {"name": "HAS_YOGA", "from": "Chart", "to": "Yoga", "description": "Chart contains a yoga"}
+    {"name": "CONTAINS_PERIOD", "from": "DashaPeriod", "to": "DashaPeriod", "description": "Parent period contains child period"}
   ],
   "dataClassification": {
     "levels": ["Anonymous", "Pseudonymized", "Identified"],
