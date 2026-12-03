@@ -993,7 +993,7 @@ about A.D. 560, and ζ Piscium itself did so in A.D. 572 — twelve years apart,
 | **0°00′** (adopted) | **575 CE** | ζ Piscium at the equinox, **A.D. 572** |
 | 359°50′ (table row) | 563 CE | SS zero point at the equinox, **A.D. 560** |
 
-Both readings land within three years of a date the commentary states, and reproduce the
+Both readings land within four years (3.8 and 3.9) of a date the commentary states, and reproduce the
 twelve-year separation exactly. That confirms the *relationship* and identifies which reading
 belongs to which system. Revati-paksha is implemented at **0°00′00″**; the table row is a
 transcription slip and is corrected here.

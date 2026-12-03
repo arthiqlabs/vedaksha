@@ -62,7 +62,7 @@ This is specific to `AnalyticalProvider`. On the SPK path, EMB and Moon are inde
 
 **Impact (derived, corroborated).** Batched chart: ~12 ELP evaluations (3 timesteps × [1 EMB-internal + 1 `earth_state` Moon + 2 Moon-body light-time]) = 3.12 ms of the measured 6.47 ms. Six of the twelve are the cancellation → ~1.56 ms, ~24% of the batched chart. Unbatched: ~54 ELP evals → 14.0 ms of the measured 19.3 ms, of which 48 are cancellation. The model predicts a per-body unbatched average of 1.76 ms and gets 1.76 ms — it corroborates.
 
-The sharpest case is `ecliptic_position(Sun, jd)` — the workhorse of `search_transits`, `search_muhurta`'s solar scan, and the sidereal paths. It pays exactly one `earth_state` and nothing else of consequence. That is ~520 µs, essentially all of it two cancelling lunar-series evaluations, to produce a position that VSOP87A-Earth (2,202 terms, ~11 µs) fully determines. Roughly 25–45× overhead on the single most-called position in the search paths.
+The sharpest case is `ecliptic_position(Sun, jd)` — the workhorse of `search_transits`, `search_muhurta`'s solar scan, and the sidereal paths. It pays exactly one `earth_state` and nothing else of consequence. That is ~520 µs, essentially all of it two cancelling lunar-series evaluations, to produce a position that VSOP87A-Earth (2,202 terms, ~11 µs) fully determines. Roughly 47–48× overhead on the single most-called position in the search paths.
 
 **Fix:** give `EphemerisProvider` an `earth_state`-shaped method with a default impl doing today's `EMB − Moon/EMRAT`, overridden in `AnalyticalProvider` to return `vsop_state(Earth, jd)` directly.
 
@@ -107,7 +107,7 @@ Max |phase| actually fed to `sincos_f64x4` from `elp_mpp02.rs`, computed from th
 | +3000 CE (t = 10) | 825,924 | 562,492 |
 | −2000 CE (t = −40) | 3,303,561 | 2,249,820 |
 
-The module doc asserts *"lunar phases stay well inside this"* (|x| ≤ 3000). That is true only within roughly a month of J2000. A contemporary 2025 chart already runs 7× beyond the validated domain; the provider's advertised range reaches ~1,100× beyond it. `analytical_oracle.rs` would catch a gross failure at its sampled dates, but it is an end-to-end accuracy test against a ~0.169″ theory floor — it cannot resolve the few-ULP-to-few-mas band where reduction typically degrades. **This is a correctness finding that happens to gate a performance item, and it has been shipping since v3.1.0.**
+The module doc asserts *"lunar phases stay well inside this"* (|x| ≤ 3000). That is true only within roughly 3.6 years of J2000. A contemporary 2025 chart already runs 7× beyond the validated domain; the provider's advertised range reaches ~1,100× beyond it. `analytical_oracle.rs` would catch a gross failure at its sampled dates, but it is an end-to-end accuracy test against a ~0.169″ theory floor — it cannot resolve the few-ULP-to-few-mas band where reduction typically degrades. **This is a correctness finding that happens to gate a performance item, and it has been shipping since v3.1.0.**
 
 ---
 

@@ -31,7 +31,7 @@ ceed44d test(lunar): three-tier acceptance suite for ELP/MPP02
 PASS. Sample residuals:
 - JD 2451545 (J2000): **0.015″ angular**, **0.0009 km radial**.
 - JD 2433282–2473443 (1950–2060 CE): all ≤ 0.06″ / 0.004 km.
-- JD 1500000.5 (~−2607 CE): 54.7″ — within ELP/MPP02's published 50″ inherent precision over [−3000, 3000].
+- JD 1500000.5 (~607 BCE, astronomical year −606): 54.7″ — within ELP/MPP02's published 50″ inherent precision over [−3000, 3000].
 
 Tolerance schedule mirrors `elpmpp02.pdf §8` published precision figures with 2× headroom in the deepest-past bucket; documented inline in `tests/lunar_horizons.rs`.
 
@@ -43,7 +43,7 @@ PASS.
 
 ### Tier 3 — Legacy oracle regression (10 000 rows)
 
-PASS. Worst-case residual **3.68″ angular / 5.87 km radial** at JD 659858 (~−5500 BCE). The legacy oracle and the re-derivation each truncate the full ~17 000-term series independently; the residual matches the inherent ELP/MPP02 precision envelope from `elpmpp02.pdf §8`.
+PASS. Worst-case residual **3.68″ angular / 5.87 km radial** at JD 659858 (~2907 BCE, astronomical year −2906). The legacy oracle and the re-derivation each truncate the full ~17 000-term series independently; the residual matches the inherent ELP/MPP02 precision envelope from `elpmpp02.pdf §8`.
 
 Tolerance bucketed by epoch: 0.5″ / 0.1 km in [1950, 2060]; 2.0″ / 0.5 km in [1500, 2500]; 100″ / 20 km elsewhere.
 
@@ -58,7 +58,7 @@ Tolerance bucketed by epoch: 0.5″ / 0.1 km in [1950, 2060]; 2.0″ / 0.5 km in
 ## Spec §8 ambiguities resolved
 
 1. **`l′ = T − ϖ′`** with no extra ±180° offset — verified against IMCCE primary `ELPMPP02.for` lines 421–425 (only `D` receives a +π shift at the constant term).
-2. **Time scale TDB**, expressed as `t = (jd − 2_451_545)/36525` (Julian centuries). Documented in module rustdoc; TT callers tolerated within sub-mm error.
+2. **Time scale TDB**, expressed as `t = (jd − 2_451_545)/36525` (Julian centuries). Documented in module rustdoc; TT callers tolerated within metre-level error (about 1 mas of lunar position).
 3. **Velocity** by analytic differentiation of the same series, with the `1/36525` per-century→per-day factor and the rotation-matrix time derivative folded into the P/Q rotation.
 4. **`t³` vs `t⁴` in Table 1 ϖ′**: last polynomial entry treated as t⁴ coefficient.
 5. **`icor` parity**: replaced with a symbolic `Fit::{Llr, De405}` enum.

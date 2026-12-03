@@ -45,15 +45,38 @@ COORD_LABELS = ["X", "Y", "Z"]
 # Powers of T (0 through 5)
 MAX_POWER = 5
 
-# Base URLs to try (IMCCE FTP via HTTPS, then alternative mirrors)
+# Base URLs to try, in order. HTTPS only: an http:// fallback let a network-path
+# attacker answer the request whenever the https mirror failed.
 BASE_URLS = [
     "https://ftp.imcce.fr/pub/ephem/planets/vsop87/VSOP87A.{suffix}",
-    "http://ftp.imcce.fr/pub/ephem/planets/vsop87/VSOP87A.{suffix}",
     # VizieR mirror
     "https://cdsarc.cds.unistra.fr/ftp/VI/81/VSOP87A.{suffix}",
 ]
 
 DATA_DIR = os.path.join(os.path.dirname(__file__), "data")
+
+# Per-socket-operation timeout, in seconds, for every download. urlretrieve had
+# none, so a stalled server hung the script.
+DOWNLOAD_TIMEOUT = 60
+
+# Pinned SHA-256 and size of each source file, as generate_elpmpp02.py does for
+# its manifest. Without a pin the .sha256 sidecars, which are written from the
+# freshly built blobs, carry no independent integrity information.
+#
+# Provenance: each digest was measured on a copy fetched over HTTPS from the
+# first mirror above, then confirmed by `--verify`, which rebuilt every
+# committed coefficient blob byte for byte from exactly these inputs.
+# suffix -> (sha256, expected_size_bytes)
+SOURCES: dict[str, tuple[str, int]] = {
+    "mer": ("01f6f82af31f347fc50affaa920d653e441fc74f2b4738166528adc4c78fa870", 848141),
+    "ven": ("ecaeceff071db6692820d962ffabfdb7de438db44145bfe0cbcda70f8dbed2a8", 315875),
+    "ear": ("69d0b4c7525f094a03099e64558321eb64f2402a478472ee537239bcc59b7cb6", 472948),
+    "mar": ("2c1e9b5cd68276138c2f99506d348e626abe0a5c600b4e50bb588d568b0d13fe", 943103),
+    "jup": ("212bcea552e759fa0a9d732680c05120de2c15d36049b2f6d115ceb25b03d405", 592116),
+    "sat": ("2e72d18684246e2ecd143e35736b45b101cdd06bbcaf2f2502e348c233abff29", 1001490),
+    "ura": ("6fb9626c770eb9972a86050e151cc866e703f503261c79ba0691160e727bf0b9", 705299),
+    "nep": ("4ad09bd799336d8f76dcf6f98be57c45d7289db134556c204f098d6bbf888f3a", 352450),
+}
 
 
 class SourceUnreachable(RuntimeError):
@@ -66,37 +89,79 @@ class SourceUnreachable(RuntimeError):
     """
 
 
-def download_file(suffix: str) -> str:
-    """Download a VSOP87A file and return its path. Tries multiple URLs.
+class SourceMismatch(RuntimeError):
+    """A file was fetched but its SHA-256 is not the pinned one.
 
-    Raises `SourceUnreachable` when every mirror fails. A file that downloads
-    but whose regenerated blob mismatches is real drift and is reported by the
-    `--verify` comparison below, not here.
+    That is upstream drift (or tampering), not infrastructure: it is never
+    skipped, in `--verify` mode or otherwise.
+    """
+
+
+def sha256_of(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def download_file(suffix: str) -> str:
+    """Return the path of a SHA-256-verified VSOP87A file, downloading it if needed.
+
+    A cached copy is reused only when its digest equals the pin. A download
+    goes to a temporary file in the same directory, is checked against the pin,
+    and is renamed into place atomically, so a transfer that fails midway
+    never leaves a partial file under the final name.
+
+    Raises `SourceUnreachable` when every mirror fails, and `SourceMismatch`
+    when a mirror answers with a file that is not the pinned one.
     """
     os.makedirs(DATA_DIR, exist_ok=True)
     filename = f"VSOP87A.{suffix}"
     filepath = os.path.join(DATA_DIR, filename)
+    expected_sha, expected_size = SOURCES[suffix]
 
-    if os.path.exists(filepath) and os.path.getsize(filepath) > 1000:
-        print(f"  Using cached {filename}")
-        return filepath
+    if os.path.exists(filepath):
+        if sha256_of(filepath) == expected_sha:
+            print(f"  Using cached {filename} (sha256 verified)")
+            return filepath
+        print(f"  Cached {filename} does not match its pinned sha256; refetching")
+        os.remove(filepath)
 
+    mismatches: list[str] = []
     for url_template in BASE_URLS:
         url = url_template.format(suffix=suffix)
         print(f"  Trying {url} ...")
+        fd, tmp_path = tempfile.mkstemp(prefix=f".{filename}.", suffix=".part", dir=DATA_DIR)
         try:
-            urllib.request.urlretrieve(url, filepath)
-            size = os.path.getsize(filepath)
-            if size > 1000:
-                print(f"  Downloaded {filename} ({size:,} bytes)")
-                return filepath
-            else:
-                os.remove(filepath)
-                print(f"  File too small ({size} bytes), trying next URL")
-        except (urllib.error.URLError, urllib.error.HTTPError, OSError) as e:
+            with os.fdopen(fd, "wb") as out, \
+                    urllib.request.urlopen(url, timeout=DOWNLOAD_TIMEOUT) as resp:
+                # Read one byte past the pinned size so an oversized or
+                # endless answer is rejected without being buffered.
+                data = resp.read(expected_size + 1)
+                out.write(data)
+            actual_sha = sha256_of(tmp_path)
+            if actual_sha != expected_sha:
+                print(f"  sha256 mismatch from {url}: expected {expected_sha}, got {actual_sha}")
+                mismatches.append(url)
+                continue
+            os.replace(tmp_path, filepath)
+            tmp_path = ""
+            print(f"  Downloaded {filename} ({len(data):,} bytes, sha256 verified)")
+            return filepath
+        except (urllib.error.URLError, OSError) as e:
             print(f"  Failed: {e}")
             continue
+        finally:
+            if tmp_path and os.path.exists(tmp_path):
+                os.remove(tmp_path)
 
+    if mismatches:
+        raise SourceMismatch(
+            f"VSOP87A.{suffix} from {', '.join(mismatches)} does not match the pinned "
+            f"sha256 {expected_sha}. Upstream may have changed; investigate before "
+            f"updating the pin."
+        )
     raise SourceUnreachable(
         f"Could not download VSOP87A.{suffix} from any source. "
         f"Check network connectivity or manually place the file in {DATA_DIR}/"
@@ -326,6 +391,9 @@ def main():
                 )
                 return 0
             raise
+        except SourceMismatch as exc:
+            print(f"\nERROR: {exc}", file=sys.stderr)
+            sys.exit(2)
 
         # Parse
         full_series = parse_vsop87a_file(filepath)

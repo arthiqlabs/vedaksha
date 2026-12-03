@@ -60,7 +60,7 @@ hip_main-4stars.tsv      2893  656f04027e19c7557e32087b09d9ae434673f771b7eab2bc1
 
   That proper-motion spread is not noise to be averaged away — it is the honest
   uncertainty on any star-anchored system far from the catalogue epoch. 3.3
-  mas/yr accumulates ~0.5 arcsecond of longitude per 1000 years. The derivation
+  mas/yr accumulates ~3 arcseconds of longitude per 1000 years. The derivation
   uses the van Leeuwen reduction and records the spread rather than claiming a
   precision neither catalogue supports.
 

@@ -65,6 +65,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import date
 from pathlib import Path
 
 HORIZONS_API = "https://ssd.jpl.nasa.gov/api/horizons.api"
@@ -137,6 +138,7 @@ def parse_rows(text: str, body: str) -> list[dict]:
         4 ObsEcLon  5 ObsEcLat  6 delta(AU)  7 deldot(km/s)
     """
     rows: list[dict] = []
+    dropped = 0
     in_data = False
     for line in text.splitlines():
         if line.startswith("$$SOE"):
@@ -165,7 +167,13 @@ def parse_rows(text: str, body: str) -> list[dict]:
             )
         except ValueError:
             # Horizons emits 'n.a.' for some quantities near singularities.
+            # Counted, not hidden: generate() compares the surviving count with
+            # the count the grid implies and fails on a shortfall.
+            dropped += 1
             continue
+    if dropped:
+        print(f"  WARNING: {dropped} {body} row(s) failed float parsing and were dropped",
+              file=sys.stderr)
     if not rows:
         raise RuntimeError(f"no rows parsed for {body} — Horizons response shape changed?")
     return rows
@@ -193,14 +201,43 @@ def verify_anchor() -> None:
     print(f"anchor OK: Moon@J2000 = {got:.4f}° (expected ≈{expected}°)")
 
 
+def expected_row_count(start: str, stop: str, step: str) -> int | None:
+    """Rows per body that a `YYYY-MM-DD` .. `YYYY-MM-DD` grid at `Nd` implies.
+
+    Horizons returns start, start+step, ... while the epoch is <= stop, so the
+    count is floor(days / step) + 1. Returns None for a grid in another form
+    (JD strings, minute/hour steps), which this check cannot size.
+    """
+    try:
+        if not step.endswith("d"):
+            return None
+        step_days = int(step[:-1])
+        span = (date.fromisoformat(stop) - date.fromisoformat(start)).days
+    except ValueError:
+        return None
+    if step_days <= 0 or span < 0:
+        return None
+    return span // step_days + 1
+
+
 def generate(start: str, stop: str, step: str) -> bytes:
     verify_anchor()
     all_rows: list[dict] = []
+    expected = expected_row_count(start, stop, step)
+    if expected is None:
+        print(f"WARNING: cannot derive the expected row count for grid {start}..{stop} "
+              f"step {step}; completeness is NOT checked", file=sys.stderr)
     for name, command in BODIES:
         print(f"fetching {name} (COMMAND='{command}') …", flush=True)
         text = fetch(build_url(command, start, stop, step))
         rows = parse_rows(text, name)
         print(f"  {len(rows)} rows")
+        if expected is not None and len(rows) != expected:
+            raise RuntimeError(
+                f"{name}: parsed {len(rows)} rows but the grid {start}..{stop} step "
+                f"{step} implies {expected}. Rows were dropped (e.g. 'n.a.') or "
+                f"Horizons returned a different grid — do NOT commit this fixture."
+            )
         all_rows.extend(rows)
 
     all_rows.sort(key=lambda r: (r["body"], r["jd"]))

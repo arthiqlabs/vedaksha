@@ -16,7 +16,7 @@ ELP_PERT.S2      668038   0fd9af9d5e79fb9315c2ea295c8abe8f1ca385401fa93c8a032d64
 ELP_PERT.S3      1281928  15123e2eb0683ebffacc2b67339693532060a4db1f9c26eba502e0dad941d216  ftp://cyrano-se.obspm.fr/pub/2_lunar_solutions/2_elpmpp02/ELP_PERT.S3
 
 # Reference paper:
-# Chapront & Francou (2003), "A new representation of the lunar orbital motion",
+# Chapront & Francou (2003), "The lunar theory ELP revisited. Introduction of new planetary perturbations",
 # Astronomy & Astrophysics 404, 735.
 # DOI: 10.1051/0004-6361:20030529
 # Free PDF: https://www.aanda.org/articles/aa/pdf/2003/24/aa3373.pdf
