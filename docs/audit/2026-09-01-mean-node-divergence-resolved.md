@@ -34,7 +34,7 @@ convention-free. No code change was made, and none is warranted.
 ### 1. No secular drift against an externally-validated instantaneous node
 
 `nodes::mean_node` was regressed against `nodes::true_node_osculating` over
-1600-2400 CE (n = 9,740, 211-day step, chosen to be resonant with neither the
+1600-2400 CE (n = 1,385, 211-day step, chosen to be resonant with neither the
 draconic month nor the year so the periodic term averages out rather than
 aliasing into an apparent trend). Both are documented as referred to the mean
 ecliptic and equinox of date; `true_node_osculating` is independently validated
@@ -126,7 +126,8 @@ MAIN (mean ecliptic and equinox of date, properly precession-corrected):
 The control lands within 0.3% of the standard general-precession figure and is
 more than 23 standard errors from zero: the method demonstrably detects a
 precession-scale frame error. The main result is within 0.05 standard errors of
-zero and roughly 700 times smaller than the control.
+zero and roughly 1,400 times smaller than the control for Vedaksha's mean node
+(about 780 times for the other implementation).
 
 Sanity check on the pipeline itself: the residual spans roughly -8,900 to
 +11,000" before correction and -7,000 to +7,000" after, matching the known

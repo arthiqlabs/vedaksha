@@ -12,7 +12,7 @@ You are the SPEC subagent for the Vedaksha ELP/MPP02 clean-room re-derivation.
 Produce a self-contained derivation spec for the ELP/MPP02 lunar theory, sourced exclusively from primary publications and the IMCCE primary distribution. Your output is the only document the IMPLEMENTATION subagent will be allowed to read; it must contain everything they need.
 
 # Allowed inputs
-- **Chapront & Francou (2003)**, "A new representation of the lunar orbital motion", *Astronomy & Astrophysics* 404, 735. The journal makes A&A papers older than ~2 years freely available. Try:
+- **Chapront & Francou (2003)**, "The lunar theory ELP revisited. Introduction of new planetary perturbations", *Astronomy & Astrophysics* 404, 735. The journal makes A&A papers older than ~2 years freely available. Try:
   - DOI: https://doi.org/10.1051/0004-6361:20030529
   - https://www.aanda.org/articles/aa/full/2003/24/aa3373/aa3373.html
   - https://www.aanda.org/articles/aa/pdf/2003/24/aa3373.pdf

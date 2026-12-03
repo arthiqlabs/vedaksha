@@ -17,9 +17,10 @@ kind is used or needed for this comparison.
    and `vedaksha_astro::sidereal::ayanamsha_value(Ayanamsha::TrueChitra, jd)` directly from the
    current `main` source at the same three `jd` values, and computed
    `sidereal = normalize(mean_node - ayanamsha)`. This value has **no** nutation term (the raw
-   theory-layer subtraction), so it is expected to differ from the package's value by up to the
-   nutation-in-longitude amplitude (documented elsewhere in this repo as bounded at ≈17.2 arcsec),
-   not by more.
+   theory-layer subtraction), so it is expected to differ from the package's value by about the
+   nutation in longitude. The principal term of that series has amplitude ≈17.2 arcsec (documented
+   elsewhere in this repo) and the smaller terms add to it, so the bound is a little above 17.2
+   arcsec, not exactly 17.2.
 
 ## Results
 

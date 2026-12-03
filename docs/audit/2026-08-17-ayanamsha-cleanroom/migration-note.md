@@ -156,7 +156,7 @@ measure an improvement in either.
   gap between neighbouring systems, so the convention is part of the definition.
 - **Five of the eleven track a live star**, so their values depend on catalogue
   astrometry. The honest uncertainty is the catalogue's: the two Hipparcos
-  reductions differ by up to 3.3 mas/yr in proper motion, ≈0.5″ of longitude per
+  reductions differ by up to 3.3 mas/yr in proper motion, ≈3″ of longitude per
   thousand years from the catalogue epoch.
 - **`ChartConfig::default()` is still tropical** (`ayanamsha: None`).
   `Ayanamsha::default()` is `IndianOfficial`, and applies only where an

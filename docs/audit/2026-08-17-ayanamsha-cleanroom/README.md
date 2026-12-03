@@ -121,7 +121,7 @@ Inverting True Chitra — Spica held at 180°, a live star from a modern catalog
 sharing no input with IAE's polynomial — gives **285.4 CE**. Two derivations with
 nothing in common landing on a year that one of them documents.
 
-**A 19th-century commentary's dates are reproduced to three years.** Burgess
+**A 19th-century commentary's dates are reproduced to within four years.** Burgess
 records that ζ Piscium met the vernal equinox in A.D. 572, and that the Surya
 Siddhanta's own zero point (10′ east of it) did so about A.D. 560. Hipparcos
 astrometry plus P03 gives **575.8 CE** and **563.9 CE** — 3.8 years from the

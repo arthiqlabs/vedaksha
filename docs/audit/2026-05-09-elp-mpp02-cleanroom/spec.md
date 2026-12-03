@@ -118,9 +118,9 @@ Q = −0.113469002 × 10⁻³ t + 0.12372674 × 10⁻⁶ t²  + 0.1265417 × 10�
 
 > Note on time scale precision: the explanatory note uses TDB throughout. For
 > the implementer the practical difference TDB−TT ≤ 2 ms over the validity
-> interval translates to lunar position differences far below the millimetre
-> level; using TT for `t` is acceptable for any application not chasing
-> sub-centimetre LLR-level residuals. The implementer must document whatever
+> interval translates to lunar position differences of up to about 2 m (about
+> 1 mas at the Moon's distance); using TT for `t` is acceptable for any
+> application not chasing metre-level or finer LLR residuals. The implementer must document whatever
 > choice is made; the canonical clean-room implementation should follow the
 > note and use TDB.
 
