@@ -2036,7 +2036,10 @@ impl McpServer {
                 Some("pseudonymized") => vedaksha_graph::DataClassification::Pseudonymized,
                 _ => vedaksha_graph::DataClassification::Anonymous,
             };
-            vedaksha_graph::from_chart::chart_to_graph(
+            // A planet whose sign_index is not a sign has no PlacedIn edge to
+            // draw. The plain converter leaves it out and the graph looks
+            // complete, so the refusing variant is used here.
+            vedaksha_graph::from_chart::try_chart_to_graph(
                 &chart,
                 julian_day,
                 latitude,
@@ -2044,6 +2047,7 @@ impl McpServer {
                 vedaksha_astro::dignity::RulershipScheme::Traditional,
                 classification,
             )
+            .map_err(|e| McpError::invalid_parameter("chart_json", &e))?
         };
 
         // Emit using the requested format (validate() already normalises case,
@@ -3028,6 +3032,35 @@ mod tests {
                 .unwrap()
                 .contains("latitude"),
             "the error must name what is missing: {val}"
+        );
+    }
+
+    /// A planet whose `sign_index` is not a sign (0 to 11) used to be dropped
+    /// from the graph without a word: its `PlacedIn` edge was skipped and the
+    /// emitted graph looked complete. It is refused now, naming the planet.
+    #[test]
+    fn emit_graph_refuses_a_planet_in_a_sign_that_does_not_exist() {
+        let mut chart = call_ok(
+            "compute_natal_chart",
+            serde_json::json!({"julian_day": 2_451_545.0, "latitude": 28.6, "longitude": 77.2}),
+        );
+        let args = |chart: &serde_json::Value| {
+            serde_json::json!({
+                "chart_json": chart, "format": "json",
+                "latitude": 28.6, "longitude": 77.2
+            })
+        };
+        // Premise: the untouched chart emits, so the refusal below is about
+        // sign_index and nothing else.
+        call_ok("emit_graph", args(&chart));
+
+        chart["planets"][0]["sign_index"] = serde_json::json!(13);
+        let (code, message) = call_refused("emit_graph", args(&chart));
+        assert_eq!(code, "INVALID_PARAMETER");
+        assert!(message.contains("sign_index 13"), "{message}");
+        assert!(
+            message.contains(chart["planets"][0]["name"].as_str().unwrap()),
+            "the error names the planet: {message}"
         );
     }
 
