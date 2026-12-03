@@ -51,3 +51,21 @@ def test_auth_enforced_when_token_set() -> None:
         "/v1/compute_natal_chart", json=body, headers={"Authorization": "Bearer sek"}
     )
     assert ok.status_code == 200
+
+
+def test_a_body_key_called_name_or_self_is_a_tool_argument_not_a_500(
+    client_noauth: TestClient,
+) -> None:
+    # `name` and `self` used to collide with call_tool's own parameters and
+    # raised TypeError, which the route did not catch: a 500 instead of the
+    # engine's refusal. They are ordinary arguments now, and the engine
+    # refuses the call for the arguments it is missing.
+    for body in ({"name": "x"}, {"self": 1}, {"name": "x", "self": 1, "arguments": 2}):
+        r = client_noauth.post("/v1/compute_natal_chart", json=body)
+        assert r.status_code == 422, body
+
+
+@pytest.mark.parametrize("body", [[1], 5, "text", None])
+def test_a_body_that_is_not_an_object_is_a_4xx(client_noauth: TestClient, body: object) -> None:
+    r = client_noauth.post("/v1/compute_natal_chart", json=body)
+    assert 400 <= r.status_code < 500

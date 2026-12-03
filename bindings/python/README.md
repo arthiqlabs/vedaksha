@@ -58,6 +58,10 @@ dasha = vk.call_tool("compute_dasha", birth_jd=2451545.0, moon_longitude=120.4)
 shadbala = vk.call_tool("compute_shadbala", julian_day=2461338.0,
                         latitude=13.08, longitude=80.27,
                         ayanamsha="IndianOfficial", tz_offset_minutes=330)
+# Arguments can also go in as one mapping, which is the form for keys you did
+# not write yourself (a request body, parsed JSON) and for a tool argument
+# that is itself called `name` or `self`:
+dasha = vk.call_tool("compute_dasha", {"birth_jd": 2451545.0, "moon_longitude": 120.4})
 ```
 
 ### Sub-arcsecond positions (SPK tier)
