@@ -1244,7 +1244,7 @@
             "type": "string"
           },
           "divisions": {
-            "description": "Varga division codes to compute, e.g. [\"D1\", \"D9\", \"D10\"]",
+            "description": "Varga division codes to compute, e.g. [\"D1\", \"D9\", \"D10\"]. A code is a name (navamsha), dN (D9) or d-N (d-9), in any case. A division named more than once, in any spelling, is answered once, at its first position. There are 16 vargas in all.",
             "items": {
               "type": "string"
             },
@@ -1301,7 +1301,7 @@
             "type": "number"
           },
           "vargas": {
-            "description": "One entry per requested division, in the order requested.",
+            "description": "One entry per distinct requested division, in the order first requested.",
             "items": {
               "properties": {
                 "division": {
@@ -1589,7 +1589,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Search for transiting planet–natal planet aspects within a time window. Supply natal positions and a Julian Day range; receive a list of exact transit moments with aspect type, orb, and applying/separating status.",
+      "description": "Search for transiting planet–natal planet aspects within a time window. Supply natal positions and a Julian Day range; receive a list of exact transit moments with aspect type and orb. Every event is an exact crossing, so its applying flag is always true.",
       "inputSchema": {
         "properties": {
           "aspects": {
@@ -1600,7 +1600,7 @@
             "type": "array"
           },
           "bodies": {
-            "description": "Transiting bodies to include. Defaults to all planets.",
+            "description": "Transiting bodies to include. Defaults to all planets. At most 10 entries, the number of distinct bodies the tool can serve; a repeated body is scanned once.",
             "items": {
               "type": "string"
             },
@@ -1616,7 +1616,7 @@
             "type": "number"
           },
           "natal_positions": {
-            "description": "Array of natal planet positions to check transits against",
+            "description": "Array of natal planet positions to check transits against. At most 64 entries.",
             "items": {
               "properties": {
                 "longitude": {
@@ -1634,6 +1634,7 @@
               ],
               "type": "object"
             },
+            "maxItems": 64,
             "minItems": 1,
             "type": "array"
           },
@@ -1664,7 +1665,7 @@
             "items": {
               "properties": {
                 "applying": {
-                  "description": "True when the aspect is closing at that moment.",
+                  "description": "Always true. An event is an exact crossing, and the orb closes into every crossing, so no separating event is returned. The field is kept so the output keeps its shape. For a flag that varies, see compute_transit, which reports applying at an arbitrary moment.",
                   "type": "boolean"
                 },
                 "aspect_type": {
@@ -2565,14 +2566,16 @@
             "additionalProperties": {
               "type": "number"
             },
-            "description": "Map of graha name to sidereal longitude [0, 360) for the first chart, e.g. {\"Sun\": 10.0, \"Moon\": 130.0}.",
+            "description": "Map of graha name to sidereal longitude [0, 360) for the first chart, e.g. {\"Sun\": 10.0, \"Moon\": 130.0}. At most 64 entries.",
+            "maxProperties": 64,
             "type": "object"
           },
           "chart_b": {
             "additionalProperties": {
               "type": "number"
             },
-            "description": "Map of graha name to sidereal longitude [0, 360) for the second chart. Need not use the same names as chart_a.",
+            "description": "Map of graha name to sidereal longitude [0, 360) for the second chart. Need not use the same names as chart_a. At most 64 entries.",
+            "maxProperties": 64,
             "type": "object"
           },
           "orb_factor": {
