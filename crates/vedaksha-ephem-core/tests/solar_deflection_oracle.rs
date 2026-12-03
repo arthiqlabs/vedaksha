@@ -114,7 +114,16 @@ fn planets_near_the_sun_agree_with_horizons() {
         if sep >= 2.0 {
             continue;
         }
-        let got = coordinates::ecliptic_position(&reader, body, r.jd).unwrap();
+        // In Horizons' own time scale, as `oracle_comparison.rs` does: from
+        // 1962-01-20 the tag is UTC and is converted to TT with the leap-second
+        // count, read through the TT entry point; earlier tags are UT1 and go
+        // through the engine's Delta T. Handing the UTC tag to the UT1 entry
+        // point compares two instants up to 0.9 s apart.
+        let got = match common::horizons_jd_tt(r.jd) {
+            Some(jd_tt) => coordinates::ecliptic_position_tt(&reader, body, jd_tt),
+            None => coordinates::ecliptic_position(&reader, body, r.jd),
+        }
+        .unwrap();
         let mut d = (got.longitude.to_degrees() - r.ref_longitude).abs();
         if d > 180.0 {
             d = 360.0 - d;
@@ -136,6 +145,11 @@ fn planets_near_the_sun_agree_with_horizons() {
         disc.len()
     );
 
+    // Re-measured when the UTC tags were converted to TT (2026-12-03): the
+    // overall worst (0.241″) and the worst behind the disc (0.099″) did not
+    // move, because both are pre-1962 rows, whose tags are UT1 and were always
+    // read that way. The 84 post-1962 rows, which had been handed the UTC tag
+    // as UT1, moved from a worst of 0.096″ to 0.050″. The 0.35″ ceiling stands.
     let worst = near.iter().max_by(|a, b| a.3.total_cmp(&b.3)).unwrap();
     assert!(
         worst.3 < 0.35,

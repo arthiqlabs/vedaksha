@@ -91,6 +91,10 @@ const MEASURED_DT_JD: f64 = 2_461_041.5;
 /// conversion, which puts the Moon 23.4″ out, passed it. At 2.0″ that fails it.
 const MEASURED_MAX_ARCSEC: f64 = 2.0;
 
+/// Rows compared: 9 bodies (Pluto has no analytical theory) times the
+/// fixture's 2,435 dates. Equal to `EXPECTED_ROWS` in `analytical_bit_digest.rs`.
+const EXPECTED_COMPARISONS: usize = 21_915;
+
 fn body_from_name(name: &str) -> Option<Body> {
     match name {
         "Sun" => Some(Body::Sun),
@@ -128,8 +132,8 @@ fn analytical_oracle_regression() {
     let provider = AnalyticalProvider;
     let (jd_min, jd_max) = provider.time_range();
 
-    let mut total = 0;
-    let mut within_1_degree = 0;
+    let mut total: usize = 0;
+    let mut within_1_degree: usize = 0;
     let mut max_error_arcsec: f64 = 0.0;
     let mut max_error_body = String::new();
     let mut max_error_date = String::new();
@@ -169,13 +173,13 @@ fn analytical_oracle_regression() {
         };
         let lon = match result {
             Ok(pos) => pos.longitude.to_degrees(),
-            Err(e) => {
-                eprintln!(
-                    "  ERROR: {} at {} (JD {}): {:?}",
-                    dp.body, dp.date, dp.jd, e
-                );
-                continue;
-            }
+            // Every non-Pluto row lies inside the provider's range, so an error
+            // is a regression, not a row to skip: a skipped row leaves the
+            // maximum and the 1-degree count to the survivors.
+            Err(e) => panic!(
+                "provider error for {} at {} (JD {}): {:?}",
+                dp.body, dp.date, dp.jd, e
+            ),
         };
 
         let mut diff = (lon - dp.ref_longitude).abs();
@@ -272,6 +276,14 @@ fn analytical_oracle_regression() {
             max
         );
     }
+
+    // The count is part of the result: a run that errored or dropped rows
+    // would leave the maximum and the 1-degree check to the survivors. Pinned
+    // to the same count as `analytical_bit_digest.rs`.
+    assert_eq!(
+        total, EXPECTED_COMPARISONS,
+        "expected every non-Pluto fixture row to be compared"
+    );
 
     // Assert where the residual is attributable to the provider: the time scale
     // is matched to Horizons', so what is left is VSOP87A / ELP-MPP02 truncation
