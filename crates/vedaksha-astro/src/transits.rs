@@ -453,6 +453,13 @@ fn bisect_transit(
         let f_low = aspect_function(low, natal_lon, target_angle);
         let f_mid = aspect_function(lon_mid, natal_lon, target_angle);
 
+        // The body stands exactly on the aspect at the midpoint. The product
+        // test below would read that as "no sign change in the lower half" and
+        // move the bracket to the half that holds no crossing at all.
+        if f_mid == 0.0 {
+            return Some(t_mid);
+        }
+
         if f_low * f_mid < 0.0 {
             t_high = t_mid;
         } else {
@@ -1022,6 +1029,60 @@ mod tests {
                      so the flag must read applying"
                 );
             }
+        }
+    }
+
+    /// Internal audit finding: when the longitude at a bisection midpoint put
+    /// the aspect function at exactly zero, `f_low * f_mid < 0.0` was false, so
+    /// the bracket moved to `[t_mid, t_high]`, which holds no sign change, and the
+    /// search ran on to the upper end of the window instead of returning the
+    /// midpoint.
+    ///
+    /// A Sun at 1 deg/day against a natal point at 30.5 over the window
+    /// `[30, 31]` is exactly zero at the first midpoint. The 30.25 and 30.75
+    /// natal points reach the exact zero at the second.
+    #[test]
+    fn bisection_returns_a_midpoint_that_is_exactly_the_aspect() {
+        for (speed, natal_day) in [
+            (1.0, 30.5),
+            (1.0, 30.25),
+            (1.0, 30.75),
+            (-1.0, 30.5),
+            (-1.0, 30.25),
+            (-1.0, 30.75),
+        ] {
+            let natal = angle::normalize_degrees(speed * natal_day);
+            let get_lon =
+                move |_: usize, jd: f64| Some(angle::normalize_degrees(speed * (jd - BASE_JD)));
+            let exact = bisect_transit(BASE_JD + 30.0, BASE_JD + 31.0, natal, 0.0, 0, &get_lon, 50)
+                .expect("the callback never fails");
+            assert!(
+                (exact - (BASE_JD + natal_day)).abs() < 1e-8,
+                "speed {speed}, natal at day {natal_day}: bisection returned day {}",
+                exact - BASE_JD
+            );
+
+            // The whole search lands on the same day.
+            let config = TransitSearchConfig {
+                natal_positions: vec![("Natal".into(), natal)],
+                start_jd: BASE_JD + 30.0,
+                end_jd: BASE_JD + 31.0,
+                transiting_bodies: vec![("Sun".into(), 0)],
+                aspect_types: vec![("Conjunction".into(), 0.0)],
+                max_orb: 1.0,
+                step_size: 1.0,
+            };
+            let events = search_transits(&config, &get_lon);
+            assert_eq!(
+                events.len(),
+                1,
+                "speed {speed}, day {natal_day}: {events:?}"
+            );
+            assert!(
+                (events[0].exact_jd - (BASE_JD + natal_day)).abs() < 1e-8,
+                "speed {speed}, natal at day {natal_day}: the event is on day {}",
+                events[0].exact_jd - BASE_JD
+            );
         }
     }
 
