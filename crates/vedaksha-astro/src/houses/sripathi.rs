@@ -11,6 +11,9 @@
 //! Porphyry house, creating a system popular in Indian astrology.
 //!
 //! The construction above is the definition; it needs no external table.
+//!
+//! Where Porphyry falls back to Equal houses at a polar latitude, Sripathi
+//! inherits that fallback and its `polar_fallback` flag.
 
 use vedaksha_math::angle::normalize_degrees;
 
@@ -37,7 +40,9 @@ pub(super) fn compute(ramc: f64, latitude: f64, obliquity: f64) -> HouseCusps {
         asc: porphyry.asc,
         mc: porphyry.mc,
         system: HouseSystem::Sripathi,
-        polar_fallback: false,
+        // Porphyry's fallback carries through: its Equal cusps are what the
+        // midpoints above were taken from.
+        polar_fallback: porphyry.polar_fallback,
     }
 }
 
@@ -76,6 +81,30 @@ mod tests {
         // Across 0°
         let m = midpoint(350.0, 10.0);
         assert!((m - 0.0).abs() < 1e-10 || (m - 360.0).abs() < 1e-10);
+    }
+
+    /// Internal audit finding: Sripathi is built on Porphyry, so a polar case
+    /// that breaks Porphyry's trisection broke it too, and it reported
+    /// `polar_fallback: false` regardless. RAMC 270 at latitude 80 is such a case.
+    #[test]
+    fn inherits_the_porphyry_polar_fallback() {
+        let result = compute(270.0, 80.0, 23.44);
+        assert!(result.polar_fallback, "the fallback must be flagged");
+        assert_eq!(result.system, HouseSystem::Sripathi);
+        for i in 0..12 {
+            let width = normalize_degrees(result.cusps[(i + 1) % 12] - result.cusps[i]);
+            assert!(
+                (width - 30.0).abs() < 1e-9,
+                "house {} is {width} deg wide, equal houses are 30",
+                i + 1
+            );
+        }
+    }
+
+    #[test]
+    fn no_fallback_flag_where_porphyry_has_none() {
+        let result = compute(30.0, 45.0, 23.44);
+        assert!(!result.polar_fallback);
     }
 
     #[test]
