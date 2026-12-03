@@ -89,9 +89,31 @@ fn sidereal_tropical_roundtrip() {
 
 // ─── RETROGRADE DETECTION ───
 
+/// Build a one-planet chart with the engine's own chart routine and return the
+/// retrograde flag it reports for a planet moving at `speed` degrees per day.
+fn engine_retrograde_flag(speed: f64) -> bool {
+    use vedaksha_astro::chart::{ChartConfig, compute_chart};
+
+    // (name, longitude, latitude, distance, speed). The position is irrelevant
+    // to the flag; the speed is the only input it may depend on.
+    let data = vec![("Mars".to_string(), 200.0, 0.0, 1.5, speed)];
+    let chart = compute_chart(
+        &data,
+        100.0,
+        28.6,
+        23.44,
+        2_451_545.0,
+        &ChartConfig::default(),
+    );
+    assert_eq!(chart.planets.len(), 1);
+    chart.planets[0].retrograde
+}
+
 #[test]
 fn retrograde_detection_from_speed_sign() {
-    // Retrograde = speed < 0. Test with known speeds.
+    // Retrograde = speed < 0, as reported by the chart routine every chart
+    // tool goes through. Each expectation is a literal, not recomputed from
+    // the speed.
     let cases = [
         (1.0, false),   // direct
         (0.0, false),   // stationary
@@ -101,32 +123,36 @@ fn retrograde_detection_from_speed_sign() {
     ];
 
     let mut total = 0;
-    let mut pass = 0;
+    let mut failures = Vec::new();
 
     for &(speed, expected_retro) in &cases {
         total += 1;
-        let is_retro = speed < 0.0;
-        if is_retro == expected_retro {
-            pass += 1;
-        } else {
-            eprintln!("FAIL retrograde: speed={speed} expected={expected_retro} got={is_retro}");
+        let got = engine_retrograde_flag(speed);
+        if got != expected_retro {
+            failures.push(format!("speed={speed} expected={expected_retro} got={got}"));
         }
     }
 
-    // Also test with 100 random speeds
-    for i in 0..100 {
+    // 100 speeds from -5.0 to 4.9 in steps of 0.1. The expectation comes from
+    // the loop index (the first 50 are negative), not from the speed, so it
+    // cannot be the same expression the product evaluates.
+    for i in 0..100_u32 {
         total += 1;
-        let speed = (i as f64 - 50.0) * 0.1; // -5.0 to 4.9
-        let is_retro = speed < 0.0;
-        let expected = speed < 0.0;
-        if is_retro == expected {
-            pass += 1;
+        let speed = (f64::from(i) - 50.0) * 0.1;
+        let expected = i < 50;
+        let got = engine_retrograde_flag(speed);
+        if got != expected {
+            failures.push(format!("speed={speed} expected={expected} got={got}"));
         }
     }
 
     eprintln!("\n=== RETROGRADE DETECTION ===");
-    eprintln!("Total: {total}, Pass: {pass}");
-    assert_eq!(pass, total);
+    eprintln!("Total: {total}, Failed: {}", failures.len());
+    assert!(
+        failures.is_empty(),
+        "retrograde flag wrong for {} of {total} cases: {failures:#?}",
+        failures.len()
+    );
 }
 
 // ─── POLAR HOUSE FALLBACK ───
@@ -724,12 +750,7 @@ fn a_chart() -> serde_json::Value {
 /// the emitted graph unaltered.
 #[test]
 fn emit_graph_rejects_an_observer_off_the_globe() {
-    for (lat, lon) in [
-        (9999.0, 77.2),
-        (28.6, -1e9),
-        (f64::NAN, 77.2),
-        (28.6, f64::NAN),
-    ] {
+    for (lat, lon) in [(9999.0, 77.2), (28.6, -1e9)] {
         let r = mcp_call(
             "emit_graph",
             serde_json::json!({"chart_json": a_chart(), "format": "json",
@@ -739,6 +760,50 @@ fn emit_graph_rejects_an_observer_off_the_globe() {
             r["result"]["isError"] == true,
             "latitude {lat}, longitude {lon} was accepted, or refused as a protocol error: {r}"
         );
+    }
+}
+
+/// JSON cannot carry NaN. `serde_json::json!` renders a non-finite float as
+/// `null`, which the handler reads as an absent coordinate and refuses on the
+/// missing-argument path, so over the wire a "NaN observer" is really a null
+/// one. This pins that refusal under its true name.
+#[test]
+fn emit_graph_refuses_a_null_observer_coordinate() {
+    for (lat, lon) in [(f64::NAN, 77.2), (28.6, f64::NAN)] {
+        let r = mcp_call(
+            "emit_graph",
+            serde_json::json!({"chart_json": a_chart(), "format": "json",
+                               "latitude": lat, "longitude": lon}),
+        );
+        assert!(
+            r["result"]["isError"] == true,
+            "a null coordinate was accepted, or refused as a protocol error: {r}"
+        );
+    }
+}
+
+/// The validator reached with real non-finite values. A NaN cannot arrive over
+/// the wire, so this calls the validator directly; it fails if a non-finite
+/// latitude or longitude is ever accepted.
+#[test]
+fn emit_graph_validate_rejects_non_finite_coordinates() {
+    use vedaksha_mcp::tools::emit_graph::{EmitGraphInput, validate};
+
+    let with = |latitude: Option<f64>, longitude: Option<f64>| EmitGraphInput {
+        chart_json: serde_json::json!({}),
+        latitude,
+        longitude,
+        format: "json".to_string(),
+        classification: None,
+    };
+    assert!(validate(&with(Some(28.6), Some(77.2))).is_ok());
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let lat =
+            validate(&with(Some(bad), Some(77.2))).expect_err("a non-finite latitude was accepted");
+        assert_eq!(lat.error_code, "INVALID_LATITUDE", "latitude {bad}");
+        let lon = validate(&with(Some(28.6), Some(bad)))
+            .expect_err("a non-finite longitude was accepted");
+        assert_eq!(lon.error_code, "INVALID_LONGITUDE", "longitude {bad}");
     }
 }
 

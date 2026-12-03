@@ -36,6 +36,15 @@ use crate::validation::McpError;
 /// named parameter rather than answered with noise.
 pub const MAX_ORB_FACTOR: f64 = 5.0;
 
+/// Most graha entries one chart may carry.
+///
+/// Every graha in chart A is tested against every graha in chart B, so the
+/// work and the result list grow with the product of the two sizes. A chart
+/// holds the seven grahas, the lunar nodes and a few angles or derived points,
+/// so 64 sits well above any real one; a request near it still tests about
+/// 4,000 pairs.
+pub const MAX_CHART_ENTRIES: usize = 64;
+
 /// Which family of aspects to test for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AspectSet {
@@ -85,14 +94,18 @@ pub fn definition() -> super::ToolDefinition {
                 "chart_a": {
                     "type": "object",
                     "description": "Map of graha name to sidereal longitude [0, 360) for the \
-                                    first chart, e.g. {\"Sun\": 10.0, \"Moon\": 130.0}.",
-                    "additionalProperties": { "type": "number" }
+                                    first chart, e.g. {\"Sun\": 10.0, \"Moon\": 130.0}. At most \
+                                    64 entries.",
+                    "additionalProperties": { "type": "number" },
+                    "maxProperties": 64
                 },
                 "chart_b": {
                     "type": "object",
                     "description": "Map of graha name to sidereal longitude [0, 360) for the \
-                                    second chart. Need not use the same names as chart_a.",
-                    "additionalProperties": { "type": "number" }
+                                    second chart. Need not use the same names as chart_a. At most \
+                                    64 entries.",
+                    "additionalProperties": { "type": "number" },
+                    "maxProperties": 64
                 },
                 "aspect_set": {
                     "type": "string",
@@ -167,6 +180,15 @@ fn validate_chart(param: &'static str, chart: &BTreeMap<String, f64>) -> Result<
             "must contain at least one graha name to longitude entry",
         ));
     }
+    if chart.len() > MAX_CHART_ENTRIES {
+        return Err(McpError::invalid_parameter(
+            param,
+            &format!(
+                "at most {MAX_CHART_ENTRIES} graha entries are accepted per chart, got {}",
+                chart.len()
+            ),
+        ));
+    }
     for (name, lon) in chart {
         if !lon.is_finite() || !(0.0..360.0).contains(lon) {
             return Err(McpError::invalid_parameter(
@@ -181,8 +203,9 @@ fn validate_chart(param: &'static str, chart: &BTreeMap<String, f64>) -> Result<
 /// Validate a [`ComputeSynastryInput`] and resolve its defaults.
 ///
 /// # Errors
-/// Returns [`McpError`] when either chart is empty or carries a non-finite or
-/// out-of-range longitude, when `aspect_set` is not `"major"` or `"all"`, or
+/// Returns [`McpError`] when either chart is empty, has more than
+/// [`MAX_CHART_ENTRIES`] entries, or carries a non-finite or out-of-range
+/// longitude, when `aspect_set` is not `"major"` or `"all"`, or
 /// when `orb_factor` is outside `(0, MAX_ORB_FACTOR]`.
 pub fn validate(input: &ComputeSynastryInput) -> Result<(AspectSet, f64), McpError> {
     validate_chart("chart_a", &input.chart_a)?;
@@ -247,6 +270,32 @@ mod tests {
             validate(&input).unwrap_err().error_code,
             "INVALID_PARAMETER"
         );
+    }
+
+    #[test]
+    fn validate_caps_entries_per_chart() {
+        let big = |n: usize| -> BTreeMap<String, f64> {
+            (0..n).map(|i| (format!("P{i}"), 10.0)).collect()
+        };
+        for param in ["chart_a", "chart_b"] {
+            let with = |n: usize| {
+                let mut input = valid_input();
+                let chart = if param == "chart_a" {
+                    &mut input.chart_a
+                } else {
+                    &mut input.chart_b
+                };
+                *chart = big(n);
+                input
+            };
+            assert!(
+                validate(&with(MAX_CHART_ENTRIES)).is_ok(),
+                "{param}: the limit itself is accepted"
+            );
+            let err = validate(&with(MAX_CHART_ENTRIES + 1)).unwrap_err();
+            assert_eq!(err.error_code, "INVALID_PARAMETER");
+            assert!(err.message.contains(param), "{param}: {}", err.message);
+        }
     }
 
     #[test]
