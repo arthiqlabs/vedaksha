@@ -65,7 +65,7 @@ def create_app(*, token: Optional[str] = None) -> "FastAPI":
         ) -> Any:
             _check_auth(authorization)
             try:
-                return vk.call_tool(tool_name, **arguments)
+                return vk.call_tool(tool_name, arguments)
             except ToolError as exc:
                 raise HTTPException(status_code=422, detail=exc.message) from exc
 

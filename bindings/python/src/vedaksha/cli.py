@@ -71,6 +71,23 @@ def main(argv: list[str] | None = None) -> int:
 
         serve_stdio()
         return 0
+    call_args: dict[str, Any] = {}
+    if args.command == "call":
+        # Checked before the engine loads: bad input is a usage error, not a
+        # reason to start wasmtime, and it must read as `error: ...`, not as
+        # a traceback (`{bad` raises JSONDecodeError, `[1]` is not a mapping).
+        try:
+            parsed = json.loads(args.args)
+        except ValueError as exc:
+            print(f"error: --args is not valid JSON: {exc}", file=sys.stderr)
+            return 2
+        if not isinstance(parsed, dict):
+            print(
+                f"error: --args must be a JSON object, not {type(parsed).__name__}",
+                file=sys.stderr,
+            )
+            return 2
+        call_args = parsed
     vk = Vedaksha()
     try:
         if args.command == "tools":
@@ -86,7 +103,7 @@ def main(argv: list[str] | None = None) -> int:
                 )
             )
         elif args.command == "call":
-            _emit(vk.call_tool(args.name, **json.loads(args.args)))
+            _emit(vk.call_tool(args.name, call_args))
         else:  # pragma: no cover - argparse enforces
             return 2
     except VedakshaError as exc:

@@ -540,7 +540,7 @@ def _build_http_server(
             the MCP endpoint), authentication, and last the body. Same order as
             ``route`` in the Rust binary.
             """
-            if not origin_allowed(self.headers.get("Origin"), allowed_origin, token is not None):
+            if not origin_allowed(self.headers.get("Origin"), allowed_origin, require_auth):
                 self._close_if_body_unread()
                 self._send(403, b'{"error":"origin not allowed"}')
                 return

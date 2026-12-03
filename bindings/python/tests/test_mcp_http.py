@@ -64,6 +64,7 @@ def running(
     *,
     token: str | None = "sekret",
     allowed_origin: str = "*",
+    require_auth: bool | None = None,
 ) -> Iterator[tuple[int, CannedEngine]]:
     engine = engine or CannedEngine()
     httpd = _build_http_server(
@@ -71,7 +72,7 @@ def running(
         host="127.0.0.1",
         port=0,
         token=token,
-        require_auth=token is not None,
+        require_auth=token is not None if require_auth is None else require_auth,
         allowed_origin=allowed_origin,
     )
     # A short poll interval: `shutdown()` waits one, and the default is 0.5 s.
@@ -170,6 +171,108 @@ def test_origin_allowed_matches_the_rust_rule() -> None:
 
 
 # -- Routing ---------------------------------------------------------------
+
+
+def test_the_origin_rule_follows_the_effective_auth_requirement_not_the_token() -> None:
+    # `require_auth=False` with a token still in hand (an exported
+    # VEDAKSHA_MCP_TOKEN) is an open server: it must refuse a foreign Origin
+    # like any other open server, or a page on any site can call it.
+    with running(token="sekret", require_auth=False) as (port, engine):
+        evil = {"Origin": "https://evil.example"}
+        for method, path in [("POST", "/mcp"), ("GET", "/health"), ("OPTIONS", "/mcp")]:
+            status, _, _ = send(port, method, path, headers=evil, body=LIST)
+            assert status == 403, (method, path)
+        assert engine.calls == []
+        # Loopback pages and clients that send no Origin still get in.
+        for origin in ("http://localhost:3000", "http://127.0.0.1:8080"):
+            status, _, _ = send(port, "GET", "/health", headers={"Origin": origin})
+            assert status == 200, origin
+        status, _, _ = send(port, "POST", "/mcp", body=LIST)
+        assert status == 200
+
+
+def test_an_empty_token_is_not_a_token() -> None:
+    # '' is not None, which is how `token is not None` once read an empty
+    # exported variable as "auth is on".
+    with pytest.raises(ValueError):
+        with running(token="", require_auth=True):
+            pass
+    with running(token="", require_auth=False) as (port, _):
+        status, _, _ = send(port, "GET", "/health", headers={"Origin": "https://evil.example"})
+        assert status == 403
+
+
+class _Recorder:
+    """Stands in for `serve_http` and keeps the arguments `main` passed it."""
+
+    def __init__(self) -> None:
+        self.kwargs: dict[str, Any] | None = None
+
+    def __call__(self, server: Any, **kwargs: Any) -> None:
+        self.kwargs = kwargs
+
+
+def _run_main(
+    monkeypatch: pytest.MonkeyPatch, argv: list[str], env_token: str | None
+) -> tuple[int, dict[str, Any] | None]:
+    from vedaksha.mcp import __main__ as entry
+
+    recorder = _Recorder()
+    monkeypatch.setattr(entry, "McpServer", lambda: McpServer(engine=CannedEngine()))
+    monkeypatch.setattr(entry, "serve_http", recorder)
+    if env_token is None:
+        monkeypatch.delenv("VEDAKSHA_MCP_TOKEN", raising=False)
+    else:
+        monkeypatch.setenv("VEDAKSHA_MCP_TOKEN", env_token)
+    monkeypatch.delenv("VEDAKSHA_MCP_CORS_ORIGIN", raising=False)
+    return entry.main(argv), recorder.kwargs
+
+
+@pytest.mark.parametrize("exported", ["sekret", ""])
+def test_insecure_no_auth_ignores_an_exported_token(
+    monkeypatch: pytest.MonkeyPatch, exported: str
+) -> None:
+    code, kwargs = _run_main(monkeypatch, ["--http", "--insecure-no-auth"], exported)
+    assert code == 0 and kwargs is not None
+    assert kwargs["require_auth"] is False
+    assert kwargs["token"] is None
+    # End to end: the arguments `main` chose, on a real listener.
+    httpd = _build_http_server(
+        McpServer(engine=CannedEngine()),  # type: ignore[arg-type]
+        host="127.0.0.1",
+        port=0,
+        token=kwargs["token"],
+        require_auth=kwargs["require_auth"],
+        allowed_origin=kwargs["allowed_origin"],
+    )
+    thread = threading.Thread(
+        target=httpd.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True
+    )
+    thread.start()
+    try:
+        port = httpd.server_address[1]
+        evil = {"Origin": "https://evil.example"}
+        status, _, _ = send(port, "POST", "/mcp", headers=evil, body=LIST)
+        assert status == 403
+        status, _, _ = send(port, "POST", "/mcp", body=LIST)
+        assert status == 200
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        thread.join(timeout=5)
+
+
+def test_an_empty_exported_token_without_the_opt_out_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    code, kwargs = _run_main(monkeypatch, ["--http"], "")
+    assert code == 2 and kwargs is None
+
+
+def test_a_set_token_with_auth_on_is_passed_through(monkeypatch: pytest.MonkeyPatch) -> None:
+    code, kwargs = _run_main(monkeypatch, ["--http"], "sekret")
+    assert code == 0 and kwargs is not None
+    assert kwargs["require_auth"] is True and kwargs["token"] == "sekret"
 
 
 def test_get_and_delete_on_the_mcp_endpoint_are_405_with_allow() -> None:

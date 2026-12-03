@@ -50,7 +50,10 @@ def main(argv: list[str] | None = None) -> int:
         server,
         host=args.host,
         port=args.port,
-        token=token,
+        # With auth off, an exported token is not this server's credential: it
+        # must not be handed on, so nothing downstream can mistake the server
+        # for an authenticated one.
+        token=token if require_auth else None,
         require_auth=require_auth,
         # The same variable the Rust binary reads: the one origin allowed.
         allowed_origin=os.environ.get("VEDAKSHA_MCP_CORS_ORIGIN") or "*",

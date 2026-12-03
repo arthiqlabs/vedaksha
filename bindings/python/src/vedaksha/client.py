@@ -14,6 +14,7 @@ methods for the common tools.
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 from ._engine import Engine, default_engine
@@ -51,15 +52,38 @@ class Vedaksha:
         """Return the engine's tool catalog (name, description, input schema)."""
         return self._rpc("tools/list").get("tools", [])
 
-    def call_tool(self, name: str, **arguments: Any) -> Any:
+    def call_tool(
+        self,
+        name: str,
+        arguments: Mapping[str, Any] | None = None,
+        /,
+        **kwargs: Any,
+    ) -> Any:
         """Call any tool by name, returning its decoded result object.
+
+        Arguments go in as keywords (``call_tool("compute_dasha", birth_jd=...)``),
+        as one mapping (``call_tool("compute_dasha", {"birth_jd": ...})``), or
+        both, provided no key repeats. ``self``, the tool name and the mapping
+        are positional-only, so a tool argument may itself be called ``name``,
+        ``self`` or ``arguments``; pass untrusted keys (a request body, parsed
+        JSON) as the mapping.
 
         The engine wraps a tool's result as a JSON string inside
         ``content[0].text``; this decodes that inner payload for you.
         """
         import json
 
-        result = self._rpc("tools/call", {"name": name, "arguments": arguments})
+        if arguments is None:
+            arguments = {}
+        elif not isinstance(arguments, Mapping):
+            raise TypeError(
+                f"tool arguments must be a mapping, not {type(arguments).__name__}"
+            )
+        repeated = sorted(set(arguments) & set(kwargs))
+        if repeated:
+            raise TypeError(f"tool argument given twice: {', '.join(map(str, repeated))}")
+        merged = {**arguments, **kwargs}
+        result = self._rpc("tools/call", {"name": name, "arguments": merged})
         content = result.get("content", [])
         text = content[0].get("text") if content and content[0].get("type") == "text" else None
         if result.get("isError"):
@@ -115,7 +139,7 @@ class Vedaksha:
             args["house_system"] = house_system
         if ayanamsha is not None:
             args["ayanamsha"] = ayanamsha
-        return self.call_tool("compute_natal_chart", **args)
+        return self.call_tool("compute_natal_chart", args)
 
     # ``compute_natal_chart`` is the one tool that takes time + location and
     # computes everything. The remaining tools have heterogeneous inputs — many
