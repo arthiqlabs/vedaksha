@@ -93,6 +93,7 @@ jobs:
       - name: Guards
         run: |
           python3 scripts/check_publish_order.py
+          python3 scripts/check_internal_dep_versions.py
           python3 scripts/check_license_sync.py
           python3 scripts/check_spdx_headers.py
           python3 scripts/check_mcp_image_label.py

@@ -46,6 +46,34 @@ jobs:
             echo "::error::tag $TAG does not exist"
             exit 1
           fi
+      # `:latest` follows the newest release. Rebuilding an older tag must not
+      # move it back, so it is pushed only when the dispatched tag is the
+      # highest vMAJOR.MINOR.PATCH tag of the repository by semver order
+      # (`sort -V`). An older tag pushes only its own version tag.
+      - name: Decide the image tags
+        id: tags
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -eo pipefail
+          newest=$(git ls-remote --tags "https://github.com/${GITHUB_REPOSITORY}.git" 'refs/tags/v*' \
+            | sed -n 's#^.*refs/tags/\(v[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$#\1#p' \
+            | sort -V | tail -n 1)
+          echo "newest release tag: $newest"
+          if [ -z "$newest" ]; then
+            echo "::error::no release tags found"
+            exit 1
+          fi
+          {
+            echo "tags<<EOF"
+            echo "ghcr.io/arthiqlabs/vedaksha-mcp-server:$TAG"
+            if [ "$TAG" = "$newest" ]; then
+              echo "ghcr.io/arthiqlabs/vedaksha-mcp-server:latest"
+            else
+              echo "::notice::$TAG is not the newest release ($newest); not pushing :latest" >&2
+            fi
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v7
         with:
           ref: refs/tags/${{ inputs.tag }}
@@ -61,6 +89,4 @@ jobs:
           context: .
           push: true
           platforms: linux/amd64,linux/arm64
-          tags: |
-            ghcr.io/arthiqlabs/vedaksha-mcp-server:latest
-            ghcr.io/arthiqlabs/vedaksha-mcp-server:${{ inputs.tag }}
+          tags: ${{ steps.tags.outputs.tags }}
