@@ -46,17 +46,18 @@ fn call_tool(server: &McpServer, tool: &str, args: serde_json::Value) -> serde_j
 fn mcp_compute_dasha_matches_direct() {
     let server = McpServer::new();
 
-    let mut pass = 0;
-    let mut fail = 0;
     let mut total = 0;
+    // One line per failing case, naming the case and what differed.
+    let mut failures: Vec<String> = Vec::new();
 
-    // Test 200 random Moon longitudes × 5 birth JDs = 1000 dasha computations
+    // Test 200 Moon longitudes × 5 birth JDs = 1000 dasha computations
     let moon_lons: Vec<f64> = (0..200).map(|i| (i as f64) * 1.8).collect(); // 0° to 360°
     let birth_jds = [2451545.0, 2451000.0, 2452000.0, 2450000.0, 2453000.0];
 
     for &jd in &birth_jds {
         for &moon_lon in &moon_lons {
             total += 1;
+            let case = format!("moon_lon={moon_lon}, birth_jd={jd}");
 
             // Direct computation
             let direct = vedaksha_vedic::dasha::vimshottari::compute_vimshottari(moon_lon, jd, 2);
@@ -74,7 +75,9 @@ fn mcp_compute_dasha_matches_direct() {
 
             // Compare: MCP should return serialized VimshottariDasha
             if mcp_result.is_null() || mcp_result.get("error_code").is_some() {
-                fail += 1;
+                failures.push(format!(
+                    "{case}: MCP returned an error or nothing: {mcp_result}"
+                ));
                 continue;
             }
 
@@ -84,14 +87,10 @@ fn mcp_compute_dasha_matches_direct() {
                 .get("moon_nakshatra")
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
-
             if direct_nak != mcp_nak {
-                fail += 1;
-                if fail <= 5 {
-                    eprintln!(
-                        "MISMATCH dasha nakshatra: moon_lon={moon_lon}, direct={direct_nak}, mcp={mcp_nak}"
-                    );
-                }
+                failures.push(format!(
+                    "{case}: nakshatra direct={direct_nak}, mcp={mcp_nak}"
+                ));
                 continue;
             }
 
@@ -101,14 +100,10 @@ fn mcp_compute_dasha_matches_direct() {
                 .get("initial_balance")
                 .and_then(|v| v.as_f64())
                 .unwrap_or(-1.0);
-
             if (direct_balance - mcp_balance).abs() > 1e-10 {
-                fail += 1;
-                if fail <= 5 {
-                    eprintln!(
-                        "MISMATCH dasha balance: moon_lon={moon_lon}, direct={direct_balance}, mcp={mcp_balance}"
-                    );
-                }
+                failures.push(format!(
+                    "{case}: initial_balance direct={direct_balance}, mcp={mcp_balance}"
+                ));
                 continue;
             }
 
@@ -118,47 +113,56 @@ fn mcp_compute_dasha_matches_direct() {
                 .get("maha_dashas")
                 .and_then(|v| v.as_array())
                 .map_or(0, |a| a.len());
-
             if direct_count != mcp_count {
-                fail += 1;
+                failures.push(format!(
+                    "{case}: maha dasha count direct={direct_count}, mcp={mcp_count}"
+                ));
                 continue;
             }
 
-            // Compare first maha dasha lord and duration
-            if let Some(first_direct) = direct.maha_dashas.first() {
-                if let Some(first_mcp) = mcp_result.get("maha_dashas").and_then(|v| v.get(0)) {
-                    let direct_lord = format!("{:?}", first_direct.lord);
-                    let mcp_lord = first_mcp.get("lord").and_then(|v| v.as_str()).unwrap_or("");
+            // Compare first maha dasha lord and duration. The first maha dasha
+            // must exist on both sides: a missing one is a failure, not a skip.
+            let Some(first_direct) = direct.maha_dashas.first() else {
+                failures.push(format!("{case}: the direct computation has no maha dasha"));
+                continue;
+            };
+            let Some(first_mcp) = mcp_result.get("maha_dashas").and_then(|v| v.get(0)) else {
+                failures.push(format!("{case}: the MCP result has no first maha dasha"));
+                continue;
+            };
 
-                    if direct_lord != mcp_lord {
-                        fail += 1;
-                        continue;
-                    }
-
-                    let direct_dur = first_direct.duration_days;
-                    let mcp_dur = first_mcp
-                        .get("duration_days")
-                        .and_then(|v| v.as_f64())
-                        .unwrap_or(-1.0);
-
-                    if (direct_dur - mcp_dur).abs() > 1e-6 {
-                        fail += 1;
-                        continue;
-                    }
-                }
+            let direct_lord = format!("{:?}", first_direct.lord);
+            let mcp_lord = first_mcp.get("lord").and_then(|v| v.as_str()).unwrap_or("");
+            if direct_lord != mcp_lord {
+                failures.push(format!(
+                    "{case}: first lord direct={direct_lord}, mcp={mcp_lord}"
+                ));
+                continue;
             }
 
-            pass += 1;
+            let direct_dur = first_direct.duration_days;
+            let mcp_dur = first_mcp
+                .get("duration_days")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(-1.0);
+            if (direct_dur - mcp_dur).abs() > 1e-6 {
+                failures.push(format!(
+                    "{case}: first duration_days direct={direct_dur}, mcp={mcp_dur}"
+                ));
+            }
         }
     }
 
     eprintln!("\n=== MCP DASHA CONSISTENCY ===");
-    eprintln!("Total: {total}, Pass: {pass}, Fail: {fail}");
-    eprintln!("Pass rate: {:.1}%", 100.0 * pass as f64 / total as f64);
+    eprintln!("Total: {total}, Fail: {}", failures.len());
 
+    // Every case must match. A band of longitudes that diverges is a real
+    // defect in one of the two paths, not noise to be averaged away.
     assert!(
-        pass as f64 / total as f64 > 0.99,
-        "MCP dasha consistency below 99%: {pass}/{total}"
+        failures.is_empty(),
+        "MCP dasha diverges from the direct computation in {} of {total} cases:\n{}",
+        failures.len(),
+        failures.join("\n")
     );
 }
 
@@ -403,110 +407,100 @@ fn mcp_tools_list_returns_every_registered_tool() {
     eprintln!("All {} tools present: {:?}", names.len(), names);
 }
 
+/// Whether a `call_tool` answer is a refusal carrying an error code.
+fn is_rejection(result: &serde_json::Value) -> bool {
+    result.get("error_code").is_some() || result.get("code").is_some()
+}
+
 #[test]
 fn mcp_validation_rejects_bad_inputs() {
     let server = McpServer::new();
-    let mut pass = 0;
     let mut total = 0;
+    // The label of every case that was accepted.
+    let mut accepted: Vec<String> = Vec::new();
 
-    // 100 invalid JDs
-    let bad_jds = [
-        0.0,
-        -1.0,
-        1e15,
-        f64::NAN,
-        f64::INFINITY,
-        f64::NEG_INFINITY,
-        1000000.0,
-        99999999.0,
-    ];
-    for &jd in &bad_jds {
+    let mut check = |label: String, tool: &str, args: serde_json::Value| {
         total += 1;
-        let result = call_tool(
-            &server,
-            "compute_natal_chart",
-            serde_json::json!({
-                "julian_day": jd,
-                "latitude": 28.0,
-                "longitude": 77.0
-            }),
-        );
-        if result.get("error_code").is_some() || result.get("code").is_some() {
-            pass += 1;
+        let result = call_tool(&server, tool, args);
+        if !is_rejection(&result) {
+            accepted.push(format!("{label} -> {result}"));
         }
+    };
+
+    // Out-of-range Julian Days. NaN and infinity are not here: JSON cannot
+    // carry them, so `json!` would send null and the case would test the
+    // missing-field path. They are checked against the validator itself below.
+    for jd in [0.0, -1.0, 1e15, 1000000.0, 99999999.0] {
+        check(
+            format!("julian_day {jd}"),
+            "compute_natal_chart",
+            serde_json::json!({"julian_day": jd, "latitude": 28.0, "longitude": 77.0}),
+        );
+    }
+    // What a non-finite Julian Day becomes on the wire: null.
+    check(
+        "julian_day null (a NaN or infinity serialised by json!)".to_string(),
+        "compute_natal_chart",
+        serde_json::json!({"julian_day": null, "latitude": 28.0, "longitude": 77.0}),
+    );
+
+    for lat in [91.0, -91.0, 200.0, -200.0] {
+        check(
+            format!("latitude {lat}"),
+            "compute_natal_chart",
+            serde_json::json!({"julian_day": 2451545.0, "latitude": lat, "longitude": 77.0}),
+        );
     }
 
-    // Bad latitudes
-    let bad_lats = [91.0, -91.0, 200.0, -200.0];
-    for &lat in &bad_lats {
-        total += 1;
-        let result = call_tool(
-            &server,
+    for lon in [181.0, -181.0, 500.0] {
+        check(
+            format!("longitude {lon}"),
             "compute_natal_chart",
-            serde_json::json!({
-                "julian_day": 2451545.0,
-                "latitude": lat,
-                "longitude": 77.0
-            }),
+            serde_json::json!({"julian_day": 2451545.0, "latitude": 28.0, "longitude": lon}),
         );
-        if result.get("error_code").is_some() || result.get("code").is_some() {
-            pass += 1;
-        }
     }
 
-    // Bad longitudes
-    let bad_lons = [181.0, -181.0, 500.0];
-    for &lon in &bad_lons {
-        total += 1;
-        let result = call_tool(
-            &server,
-            "compute_natal_chart",
-            serde_json::json!({
-                "julian_day": 2451545.0,
-                "latitude": 28.0,
-                "longitude": lon
-            }),
-        );
-        if result.get("error_code").is_some() || result.get("code").is_some() {
-            pass += 1;
-        }
-    }
-
-    // Bad dasha inputs
-    let bad_dasha = [
+    for args in [
         serde_json::json!({"moon_longitude": -1.0, "birth_jd": 2451545.0}),
         serde_json::json!({"moon_longitude": 361.0, "birth_jd": 2451545.0}),
         serde_json::json!({"moon_longitude": 100.0, "birth_jd": 0.0}),
-    ];
-    for args in &bad_dasha {
-        total += 1;
-        let result = call_tool(&server, "compute_dasha", args.clone());
-        if result.get("error_code").is_some() || result.get("code").is_some() {
-            pass += 1;
+    ] {
+        check(format!("compute_dasha {args}"), "compute_dasha", args);
+    }
+
+    check(
+        "emit_graph format invalid_format".to_string(),
+        "emit_graph",
+        serde_json::json!({"chart_json": {}, "format": "invalid_format"}),
+    );
+
+    // Non-finite values reach the validators directly, since they cannot
+    // arrive as JSON.
+    let mut non_finite_accepted: Vec<String> = Vec::new();
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        total += 3;
+        if vedaksha_mcp::validation::validate_jd(bad).is_ok() {
+            non_finite_accepted.push(format!("validate_jd({bad})"));
+        }
+        if vedaksha_mcp::validation::validate_latitude(bad).is_ok() {
+            non_finite_accepted.push(format!("validate_latitude({bad})"));
+        }
+        if vedaksha_mcp::validation::validate_longitude(bad).is_ok() {
+            non_finite_accepted.push(format!("validate_longitude({bad})"));
         }
     }
-
-    // Bad emit formats
-    total += 1;
-    let result = call_tool(
-        &server,
-        "emit_graph",
-        serde_json::json!({
-            "chart_json": {},
-            "format": "invalid_format"
-        }),
-    );
-    if result.get("error_code").is_some() || result.get("code").is_some() {
-        pass += 1;
-    }
+    accepted.extend(non_finite_accepted);
 
     eprintln!("\n=== MCP VALIDATION ===");
-    eprintln!("Total: {total}, Correctly rejected: {pass}");
-    eprintln!("Rejection rate: {:.1}%", 100.0 * pass as f64 / total as f64);
+    eprintln!("Total: {total}, Wrongly accepted: {}", accepted.len());
 
+    // Every invalid input must be refused, and the failure names the ones that
+    // were not.
     assert!(
-        pass as f64 / total as f64 > 0.90,
-        "MCP validation rejection rate below 90%: {pass}/{total}"
+        accepted.is_empty(),
+        "{} of {total} invalid inputs were accepted:\n{}",
+        accepted.len(),
+        accepted.join("\n")
     );
 }
 
