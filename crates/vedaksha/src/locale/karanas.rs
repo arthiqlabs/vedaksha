@@ -76,10 +76,10 @@ static KARANAS_SA: &[&str] = &[
     "गरः",
     "वणिज्",
     "विष्टिः",
+    "किंस्तुघ्नः",
     "शकुनिः",
     "चतुष्पात्",
     "नागः",
-    "किंस्तुघ्नः",
 ];
 
 static KARANAS_TA: &[&str] = &[
@@ -137,3 +137,152 @@ static KARANAS_BN: &[&str] = &[
     "চতুষ্পদ",
     "নাগ",
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every entry, in `Language::ALL` order, one row per language.
+    const EXPECTED: [[&str; 11]; 7] = [
+        // English
+        [
+            "Bava",
+            "Balava",
+            "Kaulava",
+            "Taitila",
+            "Garaja",
+            "Vanija",
+            "Vishti",
+            "Kimstughna",
+            "Shakuni",
+            "Chatushpada",
+            "Naga",
+        ],
+        // Hindi
+        [
+            "बव",
+            "बालव",
+            "कौलव",
+            "तैतिल",
+            "गरज",
+            "वणिज",
+            "विष्टि",
+            "किंस्तुघ्न",
+            "शकुनि",
+            "चतुष्पद",
+            "नाग",
+        ],
+        // Sanskrit
+        [
+            "बवः",
+            "बालवः",
+            "कौलवः",
+            "तैतिलः",
+            "गरः",
+            "वणिज्",
+            "विष्टिः",
+            "किंस्तुघ्नः",
+            "शकुनिः",
+            "चतुष्पात्",
+            "नागः",
+        ],
+        // Tamil
+        [
+            "பவம்",
+            "பாலவம்",
+            "கௌலவம்",
+            "தைதிலம்",
+            "கரசம்",
+            "வணிசம்",
+            "விஷ்டி",
+            "கிம்ஸ்துக்னம்",
+            "சகுனி",
+            "சதுஷ்பதம்",
+            "நாகம்",
+        ],
+        // Telugu
+        [
+            "బవ",
+            "బాలవ",
+            "కౌలవ",
+            "తైతిల",
+            "గరజ",
+            "వణిజ",
+            "విష్టి",
+            "కింస్తుఘ్న",
+            "శకుని",
+            "చతుష్పద",
+            "నాగ",
+        ],
+        // Kannada
+        [
+            "ಬವ",
+            "ಬಾಲವ",
+            "ಕೌಲವ",
+            "ತೈತಿಲ",
+            "ಗರಜ",
+            "ವಣಿಜ",
+            "ವಿಷ್ಟಿ",
+            "ಕಿಂಸ್ತುಘ್ನ",
+            "ಶಕುನಿ",
+            "ಚತುಷ್ಪದ",
+            "ನಾಗ",
+        ],
+        // Bengali
+        [
+            "বব",
+            "বালব",
+            "কৌলব",
+            "তৈতিল",
+            "গরজ",
+            "বণিজ",
+            "বিষ্টি",
+            "কিংস্তুঘ্ন",
+            "শকুনি",
+            "চতুষ্পদ",
+            "নাগ",
+        ],
+    ];
+
+    /// Every table has exactly 11 entries and every index of every language
+    /// returns the pinned string, so a rotated or shifted table fails here.
+    #[test]
+    fn every_index_of_every_language_is_pinned() {
+        for (len, lang) in [
+            (KARANAS_EN.len(), "English"),
+            (KARANAS_HI.len(), "Hindi"),
+            (KARANAS_SA.len(), "Sanskrit"),
+            (KARANAS_TA.len(), "Tamil"),
+            (KARANAS_TE.len(), "Telugu"),
+            (KARANAS_KN.len(), "Kannada"),
+            (KARANAS_BN.len(), "Bengali"),
+        ] {
+            assert_eq!(len, KARANA_COUNT, "{lang} table length");
+        }
+        assert_eq!(Language::ALL.len(), EXPECTED.len());
+        for (row, lang) in EXPECTED.iter().zip(Language::ALL) {
+            for (i, want) in row.iter().enumerate() {
+                assert_eq!(karana_name(i, *lang), *want, "{lang:?} index {i}");
+            }
+        }
+    }
+
+    /// Each Sanskrit entry is the Hindi term at the same index with a
+    /// nominative ending, so the two tables cannot drift apart by position.
+    #[test]
+    fn sanskrit_entry_is_the_hindi_term_at_the_same_index() {
+        for i in 0..KARANA_COUNT {
+            // Sanskrit keeps its own stem for these three (garah, vanij,
+            // chatushpat); the rest are the Hindi term plus an ending.
+            if matches!(i, 4 | 5 | 9) {
+                continue;
+            }
+            let hi = karana_name(i, Language::Hindi);
+            let sa = karana_name(i, Language::Sanskrit);
+            assert!(
+                super::super::sanskrit_is_hindi_term_inflected(sa, hi),
+                "index {i}: Sanskrit {sa} is not Hindi {hi} with a nominative ending"
+            );
+        }
+    }
+}

@@ -164,6 +164,31 @@ impl Nakshatra {
         Self::from_index(index)
     }
 
+    /// The nakshatra for a sidereal longitude together with the share of it
+    /// already traversed, in `[0, 1]`.
+    ///
+    /// The share is measured from the same normalized, boundary-snapped
+    /// longitude that [`Self::from_longitude`] classifies, so the two always
+    /// agree: an input of 360.0 or 370.0 is read as 0.0 or 10.0, and a value
+    /// within the snap tolerance below 360 wraps to the start of Ashwini with
+    /// a share of 0. For input already in `[0, 360)` and clear of a boundary
+    /// the share is `(longitude - start) / SPAN`, unchanged.
+    #[must_use]
+    pub(crate) fn from_longitude_with_elapsed(sidereal_lon_deg: f64) -> (Self, f64) {
+        let nakshatra = Self::from_longitude(sidereal_lon_deg);
+        let normalized = vedaksha_math::angle::normalize_degrees(sidereal_lon_deg);
+        let mut position = normalized - nakshatra.start_longitude();
+        // The snap can move a value a hair below a boundary into the next
+        // nakshatra: position is then a sliver below 0. Below 360 the snap
+        // wraps to Ashwini while `normalized` is still about 360, so bring
+        // that onto the same side of the wrap.
+        if position > Self::SPAN {
+            position -= 360.0;
+        }
+        let elapsed = (position / Self::SPAN).clamp(0.0, 1.0);
+        (nakshatra, elapsed)
+    }
+
     /// Get the pada (1–4) for a sidereal longitude.
     ///
     /// BPHS convention: exact pada boundaries (3°20', 6°40', 10°) close

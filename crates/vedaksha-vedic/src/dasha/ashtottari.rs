@@ -271,7 +271,8 @@ pub fn compute_ashtottari(
 ) -> AshtottariDasha {
     let levels = levels.clamp(1, 5);
 
-    let nakshatra = Nakshatra::from_longitude(moon_sidereal_longitude);
+    let (nakshatra, elapsed_fraction) =
+        Nakshatra::from_longitude_with_elapsed(moon_sidereal_longitude);
     let nakshatra_index = nakshatra.index() as usize;
 
     // Starting lord: Ardradi lookup (BPHS Ch. 35, vv. 17–20).
@@ -281,8 +282,6 @@ pub fn compute_ashtottari(
     let starting_idx = lord_sequence_index(starting_lord);
 
     // Compute balance of first Maha Dasha based on position within nakshatra.
-    let position_in_nak = moon_sidereal_longitude - nakshatra.start_longitude();
-    let elapsed_fraction = position_in_nak / Nakshatra::SPAN;
     let initial_balance = 1.0 - elapsed_fraction;
 
     let mut periods = Vec::with_capacity(8);
@@ -570,6 +569,41 @@ mod tests {
             for maha in &tree.periods {
                 check(maha);
             }
+        }
+    }
+
+    // Out-of-range and boundary-snapped longitudes: the balance follows the
+    // same normalized, snapped longitude that picked the nakshatra, so it
+    // lies in [0, 1] and the first period's length is balance x full length.
+    #[test]
+    fn ashtottari_balance_follows_normalized_longitude() {
+        // (input, expected nakshatra index, expected balance)
+        let cases: [(f64, u8, f64); 4] = [
+            (360.0, 0, 1.0),
+            (-10.0, 26, 0.75),
+            (370.0, 0, 0.25),
+            // Within the snap tolerance below 360: wraps to Ashwini, balance 1.
+            (359.999_999_999_5, 0, 1.0),
+        ];
+        for (lon, nak_idx, balance) in cases {
+            let result = compute_ashtottari(lon, TEST_JD, 1);
+            assert_eq!(
+                result.moon_nakshatra,
+                format!("{:?}", Nakshatra::from_index(nak_idx)),
+                "nakshatra at {lon}"
+            );
+            assert!(
+                (0.0..=1.0).contains(&result.initial_balance),
+                "balance {} outside [0, 1] at {lon}",
+                result.initial_balance
+            );
+            assert!(
+                (result.initial_balance - balance).abs() < 1e-9,
+                "balance {} at {lon}, expected {balance}",
+                result.initial_balance
+            );
+            let first = &result.periods[0];
+            assert!(first.duration_days >= 0.0 && first.end_jd >= first.start_jd);
         }
     }
 }

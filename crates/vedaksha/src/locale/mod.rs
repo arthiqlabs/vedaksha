@@ -42,6 +42,20 @@ pub enum Language {
     Bengali,
 }
 
+/// Test helper: whether the Sanskrit entry `sa` is the Hindi term `hi` with a
+/// nominative ending (-ः masculine or -म् neuter), or the same transliteration
+/// with no ending. Sanskrit writes the nasal before a stop as its class nasal
+/// (पञ्च) where Hindi writes the anusvara (पंच).
+#[cfg(test)]
+pub(crate) fn sanskrit_is_hindi_term_inflected(sa: &str, hi: &str) -> bool {
+    let sa = sa.replace("पञ्च", "पंच");
+    let stem = sa
+        .strip_suffix('ः')
+        .or_else(|| sa.strip_suffix("म्"))
+        .unwrap_or(&sa);
+    stem == hi
+}
+
 impl Language {
     /// ISO 639-1/639-2 code for this language.
     #[must_use]
@@ -326,7 +340,8 @@ mod tests {
 
     #[test]
     fn sanskrit_dignity_ucca_devanagari() {
-        assert_eq!(dignities::dignity_name(0, Language::Sanskrit), "उच्चम्");
+        // Index 1 is Exaltation; index 0 is Domicile (स्वक्षेत्रम्).
+        assert_eq!(dignities::dignity_name(1, Language::Sanskrit), "उच्चम्");
     }
 
     #[test]
