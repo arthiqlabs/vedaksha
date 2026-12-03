@@ -586,21 +586,15 @@ fn parse_ayanamsha(s: &str) -> Result<vedaksha_astro::sidereal::Ayanamsha, JsErr
     vedaksha_astro::sidereal::Ayanamsha::from_str(s).map_err(|e| JsError::new(&e.to_string()))
 }
 
-fn varga_type_from_str(s: &str) -> Result<vedaksha_vedic::varga::VargaType, &'static str> {
-    match s.to_lowercase().as_str() {
-        "rashi" | "d1" | "d-1" => Ok(vedaksha_vedic::varga::VargaType::Rashi),
-        "hora" | "d2" | "d-2" => Ok(vedaksha_vedic::varga::VargaType::Hora),
-        "drekkana" | "d3" | "d-3" => Ok(vedaksha_vedic::varga::VargaType::Drekkana),
-        "navamsha" | "d9" | "d-9" => Ok(vedaksha_vedic::varga::VargaType::Navamsha),
-        "dashamsha" | "d10" | "d-10" => Ok(vedaksha_vedic::varga::VargaType::Dashamsha),
-        "dwadashamsha" | "d12" | "d-12" => Ok(vedaksha_vedic::varga::VargaType::Dwadashamsha),
-        "shashtiamsha" | "d60" | "d-60" => Ok(vedaksha_vedic::varga::VargaType::Shashtiamsha),
-        _ => Err("unknown varga"),
-    }
+/// Parse a varga name. The engine's own [`core::str::FromStr`] is the single
+/// table, so every one of its 16 variants is reachable from this surface.
+fn varga_type_from_str(s: &str) -> Result<vedaksha_vedic::varga::VargaType, String> {
+    use core::str::FromStr as _;
+    vedaksha_vedic::varga::VargaType::from_str(s).map_err(|_| format!("Unknown varga: {s}"))
 }
 
 fn parse_varga_type(s: &str) -> Result<vedaksha_vedic::varga::VargaType, JsError> {
-    varga_type_from_str(s).map_err(|_| JsError::new(&format!("Unknown varga: {s}")))
+    varga_type_from_str(s).map_err(|e| JsError::new(&e))
 }
 
 fn language_from_str(s: &str) -> Result<vedaksha::locale::Language, &'static str> {
@@ -1178,6 +1172,39 @@ mod tests {
         assert!(varga_type_from_str("d12").is_ok());
         assert!(varga_type_from_str("shashtiamsha").is_ok());
         assert!(varga_type_from_str("d60").is_ok());
+    }
+
+    /// Every one of the engine's 16 vargas must be reachable from this surface
+    /// by name, `dN` and `d-N`. The wasm table once held seven of them and
+    /// refused the other nine that the MCP tool accepted.
+    #[test]
+    fn every_varga_is_accepted_by_compute_varga_in_all_three_forms() {
+        use vedaksha_vedic::varga::{VargaType, varga_sign};
+        let lon = 123.456;
+        for v in VargaType::ALL {
+            let n = v.division();
+            let name = format!("{v:?}");
+            for form in [
+                name.clone(),
+                name.to_lowercase(),
+                format!("d{n}"),
+                format!("D-{n}"),
+            ] {
+                assert_eq!(
+                    varga_type_from_str(&form),
+                    Ok(v),
+                    "compute_varga must accept {form:?} for {v:?}"
+                );
+                assert!(
+                    compute_varga(lon, &form).is_ok_and(|sign| sign == varga_sign(lon, v)),
+                    "compute_varga({form:?}) must return the {v:?} sign"
+                );
+            }
+        }
+        assert_eq!(
+            varga_type_from_str("d5"),
+            Err("Unknown varga: d5".to_string())
+        );
     }
 
     #[test]
