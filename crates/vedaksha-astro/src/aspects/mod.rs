@@ -200,6 +200,11 @@ pub fn find_aspects(
 }
 
 /// Determine if an aspect is applying or separating.
+///
+/// Steps the pair a short time forward and asks whether the orb to the nearest
+/// equivalent target shrank. The same measure is used for the current position
+/// and the stepped one, so the answer does not depend on which body is listed
+/// first.
 fn determine_motion(lon1: f64, lon2: f64, relative_speed: f64, target_angle: f64) -> AspectMotion {
     let diff = vedaksha_math::angle::normalize_degrees(lon1 - lon2);
 
@@ -217,14 +222,24 @@ fn determine_motion(lon1: f64, lon2: f64, relative_speed: f64, target_angle: f64
     }
 }
 
-/// Compute how far `diff` (a normalized [0,360) angle) is from `target_angle`.
+/// Compute how far `diff` (a normalized [0,360) angle) is from an aspect of
+/// `target_angle`.
+///
+/// `diff` is a directed difference `lon1 - lon2`, so a pair `target_angle`
+/// apart shows up as `target_angle` when body 1 leads and as
+/// `360 - target_angle` when body 1 trails. Both are the same aspect, so the
+/// orb is the distance to the nearer of the two, each taken the short way
+/// round the circle. For a conjunction (0) and an opposition (180) the two
+/// targets coincide, which is why only those two were ever right with a single
+/// target.
 fn orb_from_diff(diff: f64, target_angle: f64) -> f64 {
-    let candidates = [
-        (diff - target_angle).abs(),
-        (diff - target_angle + 360.0).abs(),
-        (diff - target_angle - 360.0).abs(),
-    ];
-    candidates.iter().copied().fold(f64::INFINITY, f64::min)
+    let mut nearest = f64::INFINITY;
+    for target in [target_angle, 360.0 - target_angle] {
+        for wrap in [-360.0, 0.0, 360.0] {
+            nearest = nearest.min((diff - target + wrap).abs());
+        }
+    }
+    nearest
 }
 
 #[cfg(test)]
@@ -353,6 +368,85 @@ mod tests {
             trine.unwrap().motion,
             AspectMotion::Separating,
             "Should be separating"
+        );
+    }
+
+    // --- determine_motion: both body orders ---
+    //
+    // Internal audit finding: the orb was measured against `target_angle` only,
+    // so when body 1 sat behind body 2 (`lon1 - lon2` above 180 degrees) the
+    // equivalent target is `360 - target_angle` and applying/separating came out
+    // inverted for every aspect but the conjunction and the opposition.
+    //
+    // Each case is derived by hand from the geometry, not from the code under
+    // test: the separation of the pair is `y` (or `360 - y` when the second body
+    // sits behind the first), and the mover advances by `speed` per day.
+
+    /// The aspect `kind` found in `aspects`, or a failure naming the case.
+    fn motion_of(aspects: &[Aspect], kind: AspectType, case: &str) -> AspectMotion {
+        aspects
+            .iter()
+            .find(|a| a.aspect_type == kind)
+            .unwrap_or_else(|| panic!("{case}: no {kind:?} found in {aspects:?}"))
+            .motion
+    }
+
+    #[test]
+    fn motion_is_right_for_either_body_order_and_either_side() {
+        for (kind, target) in [
+            (AspectType::Sextile, 60.0),
+            (AspectType::Square, 90.0),
+            (AspectType::Trine, 120.0),
+        ] {
+            // (mover speed, offset of the still body from the mover, expected)
+            //
+            // The still body at `target + 2` ahead of the mover (+2 past exact):
+            //   mover forward  -> separation shrinks toward `target`  -> Applying
+            //   mover backward -> separation grows away from `target` -> Separating
+            // The still body at `target - 2` ahead (2 short of exact): the reverse.
+            // The still body BEHIND the mover (`360 - (target +/- 2)`) has the
+            // same separation, but a forward mover now opens it, so each answer
+            // flips again.
+            let cases = [
+                (1.0, target + 2.0, AspectMotion::Applying),
+                (-1.0, target + 2.0, AspectMotion::Separating),
+                (1.0, target - 2.0, AspectMotion::Separating),
+                (-1.0, target - 2.0, AspectMotion::Applying),
+                (1.0, 360.0 - (target + 2.0), AspectMotion::Separating),
+                (-1.0, 360.0 - (target + 2.0), AspectMotion::Applying),
+                (1.0, 360.0 - (target - 2.0), AspectMotion::Applying),
+                (-1.0, 360.0 - (target - 2.0), AspectMotion::Separating),
+            ];
+            for (speed, still_lon, expected) in cases {
+                let case = format!("{kind:?}, mover speed {speed}, still body at {still_lon}");
+                // Mover first, then still body first: the answer must not
+                // depend on which body is listed first.
+                let mover_first =
+                    find_aspects(&[pos(0.0, speed), pos(still_lon, 0.0)], &[kind], 1.0);
+                assert_eq!(
+                    motion_of(&mover_first, kind, &case),
+                    expected,
+                    "{case}, mover listed first"
+                );
+                let still_first =
+                    find_aspects(&[pos(still_lon, 0.0), pos(0.0, speed)], &[kind], 1.0);
+                assert_eq!(
+                    motion_of(&still_first, kind, &case),
+                    expected,
+                    "{case}, still body listed first"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn trine_seen_from_the_body_behind_is_applying() {
+        // The audit's own example: 0 deg moving at +1 deg/day, 122 deg still.
+        // The separation is 122 and shrinks toward 120, so the trine applies.
+        let aspects = find_aspects(&[pos(0.0, 1.0), pos(122.0, 0.0)], AspectType::MAJOR, 1.0);
+        assert_eq!(
+            motion_of(&aspects, AspectType::Trine, "audit example"),
+            AspectMotion::Applying
         );
     }
 
