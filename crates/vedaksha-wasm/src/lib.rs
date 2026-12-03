@@ -2818,22 +2818,29 @@ mod panchanga_drishti_bhava_tests {
         // binaries for the same inputs (see task-5 report), tight enough
         // that a wrong eighth-slot (which differs by whole eighths of a
         // ~12h daytime, i.e. tens of minutes) still fails loudly.
+        //
+        // The four window instants below were re-measured in a release build
+        // after the Sun's rise and set began to use the true obliquity rather
+        // than a fixed one (internal audit). That moves sunrise and sunset, and
+        // so every window anchored to them, by 0.06 to 0.14 s here: the old
+        // pins differed from these by 0.73e-6 to 1.61e-6 days. The tolerance
+        // above is unchanged.
         let close = |a: f64, b: f64| (a - b).abs() < 1e-6;
         assert!(close(
             v["vara"]["gulika_kalam"]["start_jd"].as_f64().unwrap(),
-            2_451_544.542_329_775
+            2_451_544.542_328_162_6
         ));
         assert!(close(
             v["vara"]["gulika_kalam"]["end_jd"].as_f64().unwrap(),
-            2_451_544.601_557_458
+            2_451_544.601_556_138_6
         ));
         assert!(close(
             v["vara"]["rahu_kalam"]["start_jd"].as_f64().unwrap(),
-            2_451_544.660_785_140_9
+            2_451_544.660_784_114
         ));
         assert!(close(
             v["vara"]["rahu_kalam"]["end_jd"].as_f64().unwrap(),
-            2_451_544.720_012_823_6
+            2_451_544.720_012_09
         ));
     }
 
