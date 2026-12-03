@@ -245,11 +245,14 @@ def test_insecure_no_auth_ignores_an_exported_token(
         require_auth=kwargs["require_auth"],
         allowed_origin=kwargs["allowed_origin"],
     )
-    thread = threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
+    thread = threading.Thread(
+        target=httpd.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True
+    )
     thread.start()
     try:
         port = httpd.server_address[1]
-        status, _, _ = send(port, "POST", "/mcp", headers={"Origin": "https://evil.example"}, body=LIST)
+        evil = {"Origin": "https://evil.example"}
+        status, _, _ = send(port, "POST", "/mcp", headers=evil, body=LIST)
         assert status == 403
         status, _, _ = send(port, "POST", "/mcp", body=LIST)
         assert status == 200

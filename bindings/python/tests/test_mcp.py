@@ -10,7 +10,7 @@ import urllib.request
 import pytest
 
 from vedaksha import Vedaksha
-from vedaksha.mcp.server import McpServer, serve_http
+from vedaksha.mcp.server import McpServer, _build_http_server, serve_http
 
 
 @pytest.fixture(scope="module")
@@ -65,45 +65,71 @@ def test_http_requires_token_by_default() -> None:
         serve_http(require_auth=True, token=None)
 
 
-def _free_port() -> int:
-    import socket
+def _wait_until_serving(port: int, deadline_s: float = 10.0) -> None:
+    """Poll ``/health`` until the server answers, or fail at the deadline.
 
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
-
-
-def test_http_auth_enforced() -> None:
-    port = _free_port()
-    t = threading.Thread(
-        target=serve_http,
-        kwargs={"host": "127.0.0.1", "port": port, "token": "sekret"},
-        daemon=True,
-    )
-    t.start()
-
+    ``/health`` is open, so this needs no token and does not touch the engine.
+    """
     import time
 
-    time.sleep(0.4)
-    body = b'{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+    deadline = time.monotonic() + deadline_s
+    last: Exception | None = None
+    while time.monotonic() < deadline:
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=1) as r:
+                if r.status == 200:
+                    return
+        except (urllib.error.URLError, OSError) as exc:
+            last = exc
+        time.sleep(0.02)
+    pytest.fail(f"the HTTP server was not serving on port {port} within {deadline_s}s: {last!r}")
 
-    # No token -> 401.
-    req = urllib.request.Request(f"http://127.0.0.1:{port}/", data=body, method="POST")
-    with pytest.raises(urllib.error.HTTPError) as exc:
-        urllib.request.urlopen(req, timeout=5)
-    assert exc.value.code == 401
 
-    # Correct token -> 200 with the same tool set the library exposes.
-    req = urllib.request.Request(
-        f"http://127.0.0.1:{port}/", data=body, method="POST",
-        headers={"Authorization": "Bearer sekret"},
+def test_http_auth_enforced(server: McpServer) -> None:
+    # Port 0: the kernel picks a free port and the socket is bound (and
+    # listening) when `_build_http_server` returns, so no other process can
+    # take the port between choosing it and binding it.
+    httpd = _build_http_server(
+        server, host="127.0.0.1", port=0, token="sekret", require_auth=True, allowed_origin="*"
     )
-    with urllib.request.urlopen(req, timeout=5) as r:
-        payload = json.loads(r.read())
-    names = {t["name"] for t in payload["result"]["tools"]}
-    assert names == {t["name"] for t in Vedaksha().list_tools()}
+    port = httpd.server_address[1]
+    thread = threading.Thread(
+        target=httpd.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True
+    )
+    thread.start()
+    try:
+        _wait_until_serving(port)
+        body = b'{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+
+        # No token -> 401.
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/", data=body, method="POST")
+        with pytest.raises(urllib.error.HTTPError) as exc:
+            urllib.request.urlopen(req, timeout=5)
+        assert exc.value.code == 401
+
+        # A wrong token -> 401.
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/", data=body, method="POST",
+            headers={"Authorization": "Bearer wrong"},
+        )
+        with pytest.raises(urllib.error.HTTPError) as exc:
+            urllib.request.urlopen(req, timeout=5)
+        assert exc.value.code == 401
+
+        # Correct token -> 200 with the same tool set the library exposes.
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/", data=body, method="POST",
+            headers={"Authorization": "Bearer sekret"},
+        )
+        with urllib.request.urlopen(req, timeout=5) as r:
+            payload = json.loads(r.read())
+        names = {t["name"] for t in payload["result"]["tools"]}
+        assert names == {t["name"] for t in Vedaksha().list_tools()}
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        thread.join(timeout=5)
+        assert not thread.is_alive(), "the server thread did not stop"
 
 
 # -- Dual era: the real engine, through this transport ------------------------
