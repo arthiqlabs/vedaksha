@@ -39,7 +39,10 @@ impl GraphEmitter for CypherEmitter {
 
 fn emit_node_cypher(node: &Node) -> String {
     let label = node_type_label(node.node_type);
-    let id = &node.id;
+    // The id is a caller-controllable string (`NodeId` is a newtype over
+    // `String` and `emit_graph` deserialises a whole `ChartGraph`), so it takes
+    // the same escaping as every other literal in the statement.
+    let id = escape_single_quotes(&node.id.0);
     let verb = if is_global_node(node.node_type) {
         "MERGE"
     } else {
@@ -54,8 +57,8 @@ fn emit_edge_cypher(edge: &Edge) -> String {
     let edge_props = edge_properties_cypher(&edge.properties);
     format!(
         "MATCH (a {{id: '{from}'}}), (b {{id: '{to}'}}) CREATE (a)-[:{rel_type}{edge_props}]->(b)",
-        from = edge.from,
-        to = edge.to,
+        from = escape_single_quotes(&edge.from.0),
+        to = escape_single_quotes(&edge.to.0),
     )
 }
 
@@ -453,5 +456,102 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// What is left of a statement once every single-quoted literal is cut out.
+    /// Returns `None` if a literal never closes, which is itself the failure
+    /// this guards against.
+    fn outside_literals(stmt: &str) -> Option<String> {
+        let mut out = String::new();
+        let mut in_literal = false;
+        let mut chars = stmt.chars();
+        while let Some(c) = chars.next() {
+            if in_literal {
+                match c {
+                    '\\' => {
+                        chars.next();
+                    }
+                    '\'' => in_literal = false,
+                    _ => {}
+                }
+            } else if c == '\'' {
+                in_literal = true;
+                out.push_str("''");
+            } else {
+                out.push(c);
+            }
+        }
+        if in_literal { None } else { Some(out) }
+    }
+
+    const HOSTILE_IDS: [&str; 5] = [
+        "x'}) DETACH DELETE n //",
+        "x\\",
+        "x\\'",
+        "a\\\\'b",
+        "'; MATCH (n) DETACH DELETE n; //",
+    ];
+
+    /// Internal audit finding: node ids and edge endpoints went into the
+    /// statement unescaped. For every hostile id the statement must keep its
+    /// literals closed and the text outside them must be exactly the shape the
+    /// emitter writes, with nothing the caller supplied.
+    #[test]
+    fn no_id_can_close_the_literal_early() {
+        for hostile in HOSTILE_IDS {
+            let mut g = ChartGraph::new(NodeId(hostile.to_string()), DataClassification::Anonymous);
+            g.add_node(crate::ontology::Node {
+                id: NodeId(hostile.to_string()),
+                node_type: NodeType::Planet,
+                properties: NodeProperties::Pada {
+                    nakshatra_index: 1,
+                    pada_number: 1,
+                    start_longitude: 0.0,
+                },
+            });
+            g.add_edge(crate::ontology::Edge {
+                edge_type: EdgeType::PlacedIn,
+                from: NodeId(hostile.to_string()),
+                to: NodeId(hostile.to_string()),
+                properties: EdgeProperties::None,
+            });
+            let output = CypherEmitter.emit(&g).expect("emit");
+            let lines: Vec<&str> = output.lines().collect();
+            assert_eq!(
+                lines.len(),
+                2,
+                "{hostile:?} must not add statements: {output}"
+            );
+            let node_shape = outside_literals(lines[0])
+                .unwrap_or_else(|| panic!("literal never closes for {hostile:?}: {}", lines[0]));
+            assert_eq!(
+                node_shape,
+                "CREATE (n:Planet {id: '', nakshatra_index: 1, pada_number: 1, start_longitude: 0})",
+                "node id {hostile:?} changed the statement: {}",
+                lines[0]
+            );
+            let edge_shape = outside_literals(lines[1])
+                .unwrap_or_else(|| panic!("literal never closes for {hostile:?}: {}", lines[1]));
+            assert_eq!(
+                edge_shape, "MATCH (a {id: ''}), (b {id: ''}) CREATE (a)-[:PLACED_IN]->(b)",
+                "edge endpoint {hostile:?} changed the statement: {}",
+                lines[1]
+            );
+        }
+    }
+
+    /// Escaping must not break the benign case: an id with no special
+    /// characters is emitted verbatim, so a re-import still matches it.
+    #[test]
+    fn benign_ids_are_emitted_verbatim() {
+        let output = CypherEmitter.emit(&make_test_graph()).expect("emit");
+        assert!(
+            output.contains("{id: 'chart:test:planet:mars',"),
+            "{output}"
+        );
+        assert!(
+            output.contains("MATCH (a {id: 'chart:test:planet:mars'}), (b {id: 'sign:capricorn'})"),
+            "{output}"
+        );
     }
 }
