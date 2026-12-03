@@ -1069,10 +1069,16 @@ fn rise_set_analytic(
 /// TT, not UT — unlike [`local_sidereal_degrees`]'s GMST, which tracks
 /// Earth's physical rotation and is defined on UT. `ecliptic_position`
 /// already does its own `jd_ut` → TT conversion internally (it takes UT,
-/// like this function does), but `obliquity::mean_obliquity` does not, so
+/// like this function does), but `coordinates::frame_for` does not, so
 /// this converts once via `delta_t::ut1_to_tt` before calling it — passing
-/// `jd_ut` there would evaluate the obliquity polynomial ~69 s of time
+/// `jd_ut` there would evaluate the obliquity ~69 s of time
 /// (present-day ΔT) into the past.
+///
+/// The obliquity is the TRUE obliquity of date (mean plus nutation in
+/// obliquity), because `ecliptic_position` returns the apparent place, which
+/// already includes nutation. The mean obliquity would leave up to ~9.2
+/// arcsec of it in the result. This is the same rotation
+/// `moon_equatorial` applies.
 ///
 /// Source: Meeus, *Astronomical Algorithms* 2nd ed., Ch. 13.
 #[must_use]
@@ -1112,12 +1118,17 @@ pub fn sun_equatorial_deg_walked(
 }
 
 /// The Sun's `(right_ascension, declination)` in degrees from its apparent
-/// ecliptic longitude and latitude in radians, by the mean obliquity at `jd_ut`.
+/// ecliptic longitude and latitude in radians, by the true obliquity at `jd_ut`.
+///
+/// The apparent place from `coordinates::ecliptic_position` includes nutation,
+/// so it is on the true equator and ecliptic of date and wants the true
+/// obliquity, taken from the same frame helper `moon_equatorial_of` uses. The
+/// mean obliquity would leave the nutation in obliquity (up to ~9.2 arcsec) in
+/// the result.
 fn sun_equatorial_of(lambda: f64, beta: f64, jd_ut: f64) -> (f64, f64) {
-    use vedaksha_ephem_core::{delta_t, obliquity};
+    use vedaksha_ephem_core::{coordinates, delta_t};
 
-    let jd_tt = delta_t::ut1_to_tt(jd_ut);
-    let eps = obliquity::mean_obliquity(jd_tt);
+    let eps = coordinates::frame_for(delta_t::ut1_to_tt(jd_ut)).true_obliquity();
 
     let sin_dec =
         libm::sin(beta) * libm::cos(eps) + libm::cos(beta) * libm::sin(eps) * libm::sin(lambda);
@@ -2307,17 +2318,17 @@ mod tests {
     /// the expectation and the test fails.
     #[test]
     fn sun_right_ascension_reflects_the_obliquity_rotation() {
-        use vedaksha_ephem_core::{bodies::Body, coordinates, delta_t, obliquity};
+        use vedaksha_ephem_core::{bodies::Body, coordinates, delta_t};
 
         let provider = vedaksha_ephem_core::analytical::AnalyticalProvider;
         let jd = 2_451_668.5; // 2000-05-04
 
         let pos = coordinates::ecliptic_position(&provider, Body::Sun, jd)
             .expect("mid-quadrant position");
-        // Mirrors `sun_equatorial_deg`: obliquity is a dynamical quantity
-        // and wants TT, unlike `ecliptic_position`'s UT parameter (which
-        // converts internally).
-        let eps = obliquity::mean_obliquity(delta_t::ut1_to_tt(jd));
+        // Mirrors `sun_equatorial_deg`: the apparent place is rotated by the
+        // true obliquity, a dynamical quantity that wants TT, unlike
+        // `ecliptic_position`'s UT parameter (which converts internally).
+        let eps = coordinates::frame_for(delta_t::ut1_to_tt(jd)).true_obliquity();
         // Sun's ecliptic latitude is negligible (~arcseconds), so this omits
         // the `tan(beta) * sin(eps)` term that `sun_equatorial_deg` carries.
         let expected_ra = normalize_degrees(rad_to_deg(libm::atan2(
@@ -2331,6 +2342,68 @@ mod tests {
         assert!(
             diff < 0.05,
             "RA = {ra}, expected ~{expected_ra} from the obliquity-rotated formula (diff {diff})"
+        );
+    }
+
+    /// Internal audit finding: the Sun's apparent ecliptic place from
+    /// `ecliptic_position` already carries nutation, so it has to be rotated
+    /// onto the equator by the TRUE obliquity, as `moon_equatorial_of` does.
+    /// The mean obliquity left the nutation in obliquity (up to ~9.2 arcsec)
+    /// in the Sun's declination and right ascension.
+    ///
+    /// The expectation is built independently of `sun_equatorial_of`, from the
+    /// engine's own frame (`frame_for`) and `ecliptic_to_equatorial_deg`, and
+    /// the agreement is pinned to 1e-9 deg (3.6 micro-arcsec), far tighter
+    /// than the 0.0026 deg the two obliquities differ by at the first date.
+    #[test]
+    fn sun_equatorial_rotates_by_the_true_obliquity() {
+        use vedaksha_ephem_core::{bodies::Body, coordinates, delta_t, obliquity};
+
+        let provider = vedaksha_ephem_core::analytical::AnalyticalProvider;
+        // 2000-12-21 (nutation in obliquity near its +9 arcsec peak), then two
+        // dates a quarter-cycle or more away from it.
+        let dates = [2_451_899.5, 2_451_668.5, 2_460_000.5];
+        let mut largest_mean_true_gap = 0.0_f64;
+
+        for jd in dates {
+            let pos = coordinates::ecliptic_position(&provider, Body::Sun, jd)
+                .expect("the Sun has a position");
+            let jd_tt = delta_t::ut1_to_tt(jd);
+            let (lon, lat) = (pos.longitude.to_degrees(), pos.latitude.to_degrees());
+            let true_eps = coordinates::frame_for(jd_tt).true_obliquity().to_degrees();
+            let mean_eps = obliquity::mean_obliquity(jd_tt).to_degrees();
+
+            let (want_ra, want_dec) = coordinates::ecliptic_to_equatorial_deg(lon, lat, true_eps);
+            let (ra, dec) = sun_equatorial_deg(&provider, jd).expect("the Sun has a position");
+
+            let ra_diff = normalize_degrees(ra - want_ra);
+            let ra_diff = ra_diff.min(360.0 - ra_diff);
+            assert!(
+                ra_diff < 1e-9,
+                "JD {jd}: RA {ra} differs from the true-obliquity rotation {want_ra} by {ra_diff} deg"
+            );
+            assert!(
+                libm::fabs(dec - want_dec) < 1e-9,
+                "JD {jd}: Dec {dec} differs from the true-obliquity rotation {want_dec} by {} deg",
+                dec - want_dec
+            );
+
+            // Could this check have gone red? How far the mean obliquity would
+            // have put the same point from the true one.
+            let (mean_ra, mean_dec) = coordinates::ecliptic_to_equatorial_deg(lon, lat, mean_eps);
+            let mean_ra_gap = normalize_degrees(mean_ra - want_ra);
+            let mean_ra_gap = mean_ra_gap.min(360.0 - mean_ra_gap);
+            largest_mean_true_gap = largest_mean_true_gap
+                .max(mean_ra_gap)
+                .max(libm::fabs(mean_dec - want_dec));
+        }
+
+        // Measured: 8.4e-4 deg (3 arcsec) at the first date, 8e5 times the
+        // tolerance above.
+        assert!(
+            largest_mean_true_gap > 5e-4,
+            "the dates chosen must separate the mean and true obliquity far beyond the 1e-9 \
+             tolerance, or this test cannot fail; the largest gap is {largest_mean_true_gap} deg"
         );
     }
 
@@ -3402,6 +3475,17 @@ mod tests {
     ///   three sit beyond |lat| 89, which is where the sweep grid used to stop.
     ///   MUTATION-CHECK: restoring `REFINE_ITERS = 24` fails this test on all
     ///   three rows.
+    /// **Regenerated 2026-12-03.** Moved when the Sun's right ascension and
+    /// declination took the TRUE obliquity instead of the mean (see
+    /// `sun_equatorial_of`): the nutation in obliquity, up to ~9 arcsec, had been
+    /// left in the Sun's place. Mid-latitude rows moved by 0.01 to 0.7 s
+    /// (Chennai 0.13 s, Greenwich 0.32 s, Sydney 0.42 s), Reykjavik and the
+    /// Arctic circle by 2.5 to 3.2 s, and the rows nearest a pole by more
+    /// (68 N 17 s, row 20 at 89.5 N by 132 s), since the Sun crosses a polar
+    /// horizon slowly and a small declination change buys a large time change.
+    /// Regenerated from the scan by `record_the_real_sun_scan_oracle_table` in
+    /// `--release`, tolerance untouched. The `None` pattern did not change.
+    ///
     /// **Regenerated 2026-10-24.** Moved when Delta T was read from the USNO
     /// tables and their predictions, 30 nutation rows were corrected and the
     /// VSOP87A-to-FK5 rotation took the published matrix (the light
@@ -3427,26 +3511,26 @@ mod tests {
     fn analytic_rise_reproduces_the_scan_oracle_for_the_real_sun() {
         /// Scan-oracle answers for [`REAL_SUN_CASES`], in the same order.
         const ORACLE: [(Option<f64>, Option<f64>); 20] = [
-            (Some(2_451_544.542_331_096), Some(2_451_545.542_601_499)),
-            (Some(2_459_015.159_161_542_5), Some(2_459_016.159_257_971_7)),
-            (Some(2_461_099.781_586_468), Some(2_461_100.780_100_841)),
-            (Some(2_433_282.282_300_930_5), Some(2_433_283.282_814_711_3)),
-            (Some(2_488_068.969_569_870_3), Some(2_488_069.968_923_652_5)),
-            (Some(2_451_543.879_411_955_4), Some(2_451_544.878_057_304)),
+            (Some(2_451_544.542_329_568_4), Some(2_451_545.542_599_938)),
+            (Some(2_459_015.159_161_658), Some(2_459_016.159_258_089)),
+            (Some(2_461_099.781_590_221_4), Some(2_461_100.780_104_436)),
+            (Some(2_433_282.282_296_105_3), Some(2_433_283.282_809_981)),
+            (Some(2_488_068.969_598_62), Some(2_488_069.968_952_209_7)),
+            (Some(2_451_543.879_375_496), Some(2_451_544.878_021_940_6)),
             (None, None),
-            (None, Some(2_433_285.989_197_797)),
+            (None, Some(2_433_285.989_399_887_6)),
             (None, None),
             (None, None),
             (None, None),
-            (Some(2_451_543.749_339_812_4), Some(2_451_544.749_673_517_4)),
-            (Some(2_459_112.499_996_885_7), Some(2_459_113.499_580_474_6)),
-            (Some(2_459_015.448_315_938), Some(2_459_016.448_388_665)),
-            (Some(2_488_069.204_683_010_5), Some(2_488_070.205_314_513_3)),
-            (Some(2_451_808.980_384_35), Some(2_451_809.992_979_622_4)),
+            (Some(2_451_543.749_339_516_3), Some(2_451_544.749_673_186)),
+            (Some(2_459_112.499_996_915_5), Some(2_459_113.499_580_492_3)),
+            (Some(2_459_015.448_316_109_4), Some(2_459_016.448_388_843)),
+            (Some(2_488_069.204_674_939_6), Some(2_488_070.205_306_506)),
+            (Some(2_451_808.980_384_832_2), Some(2_451_809.992_979_711)),
             (None, None),
-            (Some(2_459_286.996_144_796_7), Some(2_459_287.906_249_290_3)),
-            (Some(2_459_293.534_224_993_5), None),
-            (Some(2_488_342.378_718_521_4), None),
+            (Some(2_459_286.996_226_110_5), Some(2_459_287.906_260_566)),
+            (Some(2_459_293.534_229_083), None),
+            (Some(2_488_342.380_247_527), None),
         ];
 
         let provider = real_sun_provider();
@@ -3842,8 +3926,11 @@ mod tests {
     ///
     /// The anchor is 2000-03-17. Measured with this module's own scan: the
     /// Sun's declination there is −1.310 095°, and it passes `h₀` upward at
-    /// JD 2 451 621.707 306 345, 1.21 days later — inside the four-day search
-    /// bound.
+    /// JD 2 451 621.707 210 274 4, 1.21 days later — inside the four-day search
+    /// bound. Re-measured 2026-12-03 when the Sun took the true obliquity: the
+    /// crossing moved from JD 2 451 621.707 306 345, 8.3 s earlier. The declination
+    /// quoted above is the pre-change figure and is not re-measured: it
+    /// is context, and no assertion reads it.
     #[test]
     fn the_geographic_pole_has_no_hour_angle_root_and_is_scanned_instead() {
         let provider = real_sun_provider();
@@ -3862,7 +3949,7 @@ mod tests {
         let scanned = scan_reference::next_rise_by_scan(jd, 90.0, 0.0, 0.0, &real_sun);
         assert_eq!(
             scanned,
-            Some(2_451_621.707_306_345),
+            Some(2_451_621.707_210_274_4),
             "the scan must find the ANNUAL crossing at the north pole three days \
              before the March equinox; if it does not, this test has stopped \
              exercising the case it exists for"
@@ -4216,7 +4303,12 @@ mod tests {
         let real_sun = |jd: f64| sun_equatorial_deg(&provider, jd);
         let (lat, lon, elevation, jd) = (89.9_f64, 0.0_f64, 3_650.0_f64, 2_451_617.5_f64);
 
-        const ORACLE: f64 = 2_451_617.474_917_104_5;
+        // Re-measured 2026-12-03 (from `previous_rise_by_scan`, in `--release`)
+        // when the Sun took the true obliquity: it was 2_451_617.474_917_104_5,
+        // 38 s later. `THE_WRONG_ROTATION` is the walk's historical answer, not
+        // re-measured, since the walk no longer runs here; it only has to lie
+        // on the neighbouring rotation, and the 0.4 d margin below holds.
+        const ORACLE: f64 = 2_451_617.474_475_833_6;
         const THE_WRONG_ROTATION: f64 = 2_451_616.975_991_497;
 
         let got = previous_rise(jd, lat, lon, elevation, &real_sun)

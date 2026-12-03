@@ -278,10 +278,8 @@ fn scan_for_crossings(
             let prev_f = aspect_function(prev, natal_lon, search_angle);
             let curr_f = aspect_function(curr, natal_lon, search_angle);
 
-            // Sign change (or exact zero crossing) with proximity guard.
-            let sign_change = (prev_f * curr_f < 0.0) || (prev_f != 0.0 && curr_f == 0.0);
-            if sign_change
-                && prev_f.abs() < config.max_orb + 5.0
+            // A genuine zero crossing, not the +/-180 branch cut of `f`.
+            if crosses_zero(prev_f, curr_f)
                 && let Some(exact_jd) = bisect_transit(
                     t,
                     next_t,
@@ -300,7 +298,7 @@ fn scan_for_crossings(
                         natal_body: natal_name.to_owned(),
                         aspect_type: aspect_name.to_owned(),
                         exact_jd,
-                        applying: curr_f.abs() < prev_f.abs(),
+                        applying: orb_closing_into_crossing(prev_f, curr_f),
                         exact_orb: orb,
                     });
                 }
@@ -376,6 +374,44 @@ fn aspect_function(transit_lon: f64, natal_lon: f64, target_angle: f64) -> f64 {
     angle::normalize_degrees_signed(diff)
 }
 
+/// Whether the signed aspect function `f` runs through zero between two
+/// consecutive samples, `prev_f` then `curr_f`.
+///
+/// `f` is an offset wrapped to `[-180, 180)`, so it changes sign in two ways: it
+/// passes through zero when the body reaches the target, and it jumps by almost
+/// 360 across the wrap where the body passes the ANTIPODE of the target. Only the
+/// first is a crossing. A body moves well under half a circle between samples,
+/// so a real crossing changes `f` by under 180 and a branch-cut jump by over 180.
+/// The test uses only that difference, so it holds however far from the target
+/// the window opens, which a proximity bound on `prev_f` cannot do for a fast
+/// body.
+///
+/// A sample that lands exactly on zero counts as the crossing of the window it
+/// ends, and not of the window it opens, so consecutive windows do not both
+/// report it.
+fn crosses_zero(prev_f: f64, curr_f: f64) -> bool {
+    let sign_change = (prev_f * curr_f < 0.0) || (prev_f != 0.0 && curr_f == 0.0);
+    sign_change && (curr_f - prev_f).abs() < 180.0
+}
+
+/// Whether the orb `|f|` is closing at the instant of a crossing found between
+/// the samples `prev_f` and `curr_f`, from the direction of motion there.
+///
+/// Through the crossing `f` keeps the sign of `prev_f` until it reaches zero and
+/// moves at the sign of `curr_f - prev_f` (the two differ by under 180, see
+/// [`crosses_zero`], so the difference is the true motion), so `|f|` changes just
+/// before the crossing at the sign of `prev_f * (curr_f - prev_f)`. It depends on
+/// the direction of motion and on which side the body arrives from, never on
+/// where the crossing falls between the samples, which the endpoint comparison
+/// this replaces recorded instead.
+///
+/// For a window holding a crossing the orb is always closing into it: `f` must
+/// move toward zero to reach it. The value is still computed, not assumed, so a
+/// detector that admits other candidates reads it correctly.
+fn orb_closing_into_crossing(prev_f: f64, curr_f: f64) -> bool {
+    prev_f * (curr_f - prev_f) < 0.0
+}
+
 /// Bisection to find exact transit moment.
 fn bisect_transit(
     mut t_low: f64,
@@ -424,14 +460,26 @@ fn bisect_transit(
 
 /// Check whether the target longitude is crossed between two consecutive
 /// longitude samples (accounting for the 360-to-0 wraparound).
+///
+/// Only the target itself counts. The point opposite it, where the offset to the
+/// target wraps through 180, is not a crossing; see [`crosses_zero`]. A sample
+/// standing exactly on the target at either end counts, since a caller that opens
+/// a window on a return wants that instant.
 fn longitude_crosses(lon1: f64, lon2: f64, target: f64) -> bool {
-    let d1 = angle::normalize_degrees(target - lon1);
-    let d2 = angle::normalize_degrees(target - lon2);
-    // One sample ahead of target, the other behind (modulo 360).
-    (d1 < 180.0) != (d2 < 180.0)
+    let f1 = aspect_function(lon1, target, 0.0);
+    let f2 = aspect_function(lon2, target, 0.0);
+    f1 == 0.0 || crosses_zero(f1, f2)
 }
 
-/// Bisection to find the exact moment a body reaches a target longitude.
+/// Bisection to find the exact moment a body reaches a target longitude inside
+/// `[t_start, t_end]`, or `None` if the body does not reach it there (or the
+/// callback fails).
+///
+/// The window must hold a crossing at its ends before any bisecting starts;
+/// without that check the bisection collapses onto one end of the window and
+/// reports it as if it were the moment, which for `solar_return` meant a search
+/// start a few days off came back as a plausible but wrong return. The window
+/// must be short enough that the body covers under half a circle in it.
 fn find_return(
     target_lon: f64,
     t_start: f64,
@@ -439,6 +487,17 @@ fn find_return(
     get_longitude: &(dyn Fn(f64) -> Option<f64> + Sync),
     max_iter: u32,
 ) -> Option<f64> {
+    let offset = |t: f64| get_longitude(t).map(|lon| aspect_function(lon, target_lon, 0.0));
+
+    let f_start = offset(t_start)?;
+    if f_start == 0.0 {
+        return Some(t_start);
+    }
+    let f_end = offset(t_end)?;
+    if !crosses_zero(f_start, f_end) {
+        return None;
+    }
+
     let mut low = t_start;
     let mut high = t_end;
     let threshold = 1e-10; // sub-millisecond
@@ -449,16 +508,13 @@ fn find_return(
             return Some(mid);
         }
 
-        let lon_low = get_longitude(low)?;
-        let lon_mid = get_longitude(mid)?;
+        let f_low = offset(low)?;
+        let f_mid = offset(mid)?;
 
-        let d_low = angle::normalize_degrees(target_lon - lon_low);
-        let d_mid = angle::normalize_degrees(target_lon - lon_mid);
-
-        if (d_low < 180.0) == (d_mid < 180.0) {
-            low = mid;
-        } else {
+        if crosses_zero(f_low, f_mid) {
             high = mid;
+        } else {
+            low = mid;
         }
     }
 
@@ -792,6 +848,177 @@ mod tests {
         }
     }
 
+    /// Times in `[0, window]` days after `BASE_JD` at which a body of constant
+    /// `speed` (deg/day, either sign) stands at ecliptic longitude `target`.
+    fn crossing_times(speed: f64, target: f64, window: f64) -> Vec<f64> {
+        let mut times: Vec<f64> = (-100..=100)
+            .map(|lap| BASE_JD + (target + 360.0 * f64::from(lap)) / speed)
+            .filter(|t| (BASE_JD..=BASE_JD + window).contains(t))
+            .collect();
+        times.sort_by(f64::total_cmp);
+        times
+    }
+
+    /// Internal audit finding: the proximity guard `prev_f.abs() < max_orb + 5`
+    /// meant to reject the +/-180 branch cut also rejected every genuine crossing
+    /// whose window opened more than `max_orb + 5` degrees short of it, which for
+    /// the Moon (13 deg/day against a 1 deg orb) is most of a day's worth.
+    ///
+    /// The expectation is every crossing of every target longitude, derived from
+    /// the body's constant speed alone, so a missed event and a spurious one both
+    /// fail it. Speeds cover the Sun and the Moon, direct and retrograde.
+    #[test]
+    fn every_crossing_is_found_at_any_speed_and_phase() {
+        let natal = 41.7;
+        let aspects: [(&str, f64); 5] = [
+            ("Conjunction", 0.0),
+            ("Sextile", 60.0),
+            ("Square", 90.0),
+            ("Trine", 120.0),
+            ("Opposition", 180.0),
+        ];
+        for speed in [1.0, 13.0, -1.0, -13.0] {
+            let get_lon =
+                move |_: usize, jd: f64| Some(angle::normalize_degrees(speed * (jd - BASE_JD)));
+            let config = TransitSearchConfig {
+                natal_positions: vec![("Natal".into(), natal)],
+                start_jd: BASE_JD,
+                end_jd: BASE_JD + 60.0,
+                transiting_bodies: vec![("Body".into(), 0)],
+                aspect_types: aspects.iter().map(|(n, a)| ((*n).to_owned(), *a)).collect(),
+                max_orb: 1.0,
+                step_size: 1.0,
+            };
+            let events = search_transits(&config, &get_lon);
+
+            for (name, angle_deg) in aspects {
+                // An aspect at A is exact where the body stands at natal + A and,
+                // unless A is 0 or 180, at natal - A as well.
+                let mut targets = vec![angle::normalize_degrees(natal + angle_deg)];
+                if angle_deg > 0.0 && angle_deg < 180.0 {
+                    targets.push(angle::normalize_degrees(natal - angle_deg));
+                }
+                let mut want: Vec<f64> = targets
+                    .iter()
+                    .flat_map(|t| crossing_times(speed, *t, 60.0))
+                    .collect();
+                want.sort_by(f64::total_cmp);
+
+                let mut got: Vec<f64> = events
+                    .iter()
+                    .filter(|e| e.aspect_type == name)
+                    .map(|e| e.exact_jd)
+                    .collect();
+                got.sort_by(f64::total_cmp);
+
+                assert_eq!(
+                    got.len(),
+                    want.len(),
+                    "speed {speed}, {name}: found {got:?}, expected {want:?}"
+                );
+                for (g, w) in got.iter().zip(&want) {
+                    assert!(
+                        (g - w).abs() < 1e-6,
+                        "speed {speed}, {name}: event at {g}, expected {w}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The Moon, late in a 1-day window: this is the case the audit names. At
+    /// 13 deg/day a crossing at phase 0.9 leaves the window's opening sample
+    /// 11.7 degrees short, which the old guard (6 degrees at max_orb 1) refused.
+    #[test]
+    fn a_moon_crossing_late_in_a_one_day_window_is_found() {
+        let crossing_day = 30.9;
+        let natal = angle::normalize_degrees(13.0 * crossing_day);
+        let config = TransitSearchConfig {
+            natal_positions: vec![("Natal".into(), natal)],
+            start_jd: BASE_JD + 30.0,
+            end_jd: BASE_JD + 31.0,
+            transiting_bodies: vec![("Moon".into(), 1)],
+            aspect_types: vec![("Conjunction".into(), 0.0)],
+            max_orb: 1.0,
+            step_size: 1.0,
+        };
+        let events = search_transits(&config, &linear_longitude);
+        assert_eq!(events.len(), 1, "expected the one conjunction: {events:?}");
+        assert!(
+            (events[0].exact_jd - (BASE_JD + crossing_day)).abs() < 1e-6,
+            "exact_jd {} vs {}",
+            events[0].exact_jd,
+            BASE_JD + crossing_day
+        );
+    }
+
+    /// For the square the antipode of one crossing is the other crossing: the
+    /// +/-180 branch cut of the search at natal + 90 sits at natal + 270, which
+    /// is itself a genuine square. Without a real branch-cut rejection each
+    /// square would be reported twice.
+    #[test]
+    fn a_square_is_reported_once_per_crossing() {
+        let config = TransitSearchConfig {
+            natal_positions: vec![("Natal".into(), 0.0)],
+            start_jd: BASE_JD,
+            end_jd: BASE_JD + 360.0,
+            transiting_bodies: vec![("Sun".into(), 0)],
+            aspect_types: vec![("Square".into(), 90.0)],
+            max_orb: 1.0,
+            step_size: 1.0,
+        };
+        let events = search_transits(&config, &linear_longitude);
+        let times: Vec<f64> = events.iter().map(|e| e.exact_jd - BASE_JD).collect();
+        assert_eq!(
+            times.len(),
+            2,
+            "one square at day 90 and one at 270: {times:?}"
+        );
+        assert!((times[0] - 90.0).abs() < 1e-6, "{times:?}");
+        assert!((times[1] - 270.0).abs() < 1e-6, "{times:?}");
+    }
+
+    /// Internal audit finding: `applying` was `curr_f.abs() < prev_f.abs()` on the
+    /// window's two grid samples. For a window holding the crossing that records
+    /// only whether the crossing is in the window's second half, so the same
+    /// physical event read `true` or `false` by grid phase.
+    ///
+    /// The flag is the state at the exact moment: the orb is closing into it, so
+    /// every crossing reads `applying`, whichever way the body moves and wherever
+    /// in the window it lands. The old code read `false` for the early phases of
+    /// a direct body and the late phases of a retrograde one.
+    #[test]
+    fn applying_does_not_depend_on_where_the_crossing_falls_in_the_window() {
+        for speed in [1.0, 13.0, -1.0, -13.0] {
+            for phase in [0.1, 0.3, 0.7, 0.9] {
+                let crossing_day = 30.0 + phase;
+                let natal = angle::normalize_degrees(speed * crossing_day);
+                let get_lon =
+                    move |_: usize, jd: f64| Some(angle::normalize_degrees(speed * (jd - BASE_JD)));
+                let config = TransitSearchConfig {
+                    natal_positions: vec![("Natal".into(), natal)],
+                    start_jd: BASE_JD + 30.0,
+                    end_jd: BASE_JD + 31.0,
+                    transiting_bodies: vec![("Body".into(), 0)],
+                    aspect_types: vec![("Conjunction".into(), 0.0)],
+                    max_orb: 1.0,
+                    step_size: 1.0,
+                };
+                let events = search_transits(&config, &get_lon);
+                assert_eq!(
+                    events.len(),
+                    1,
+                    "speed {speed}, phase {phase}: expected one event, got {events:?}"
+                );
+                assert!(
+                    events[0].applying,
+                    "speed {speed}, phase {phase}: the orb closes into the exact moment, \
+                     so the flag must read applying"
+                );
+            }
+        }
+    }
+
     #[test]
     fn callback_returning_none_is_handled() {
         let config = TransitSearchConfig {
@@ -838,6 +1065,91 @@ mod tests {
             90.0 / 13.0,
             return_jd - BASE_JD
         );
+    }
+
+    /// Internal audit finding: `longitude_crosses` flagged a sign flip of
+    /// `target - lon` across 180 as well as across 0/360, so the body passing the
+    /// ANTIPODE of the target counted as a return.
+    #[test]
+    fn a_lunar_return_is_the_natal_longitude_not_its_opposite() {
+        // The Moon at 100 deg, 13.2 deg/day, natal Moon at 90 deg. It passes 270
+        // (opposite the natal Moon) after (270 - 100) / 13.2 = 12.88 days, and
+        // reaches 90 again after (360 + 90 - 100) / 13.2 = 26.52 days.
+        let start = BASE_JD;
+        let moon = move |t: f64| Some(angle::normalize_degrees(100.0 + 13.2 * (t - start)));
+        let got = lunar_return(90.0, start, &moon).expect("the Moon returns within 30 days");
+        let want = start + 350.0 / 13.2;
+        assert!(
+            (got - want).abs() < 1e-6,
+            "lunar return at day {:.4}, expected day {:.4} (the opposition is day {:.4})",
+            got - start,
+            want - start,
+            170.0 / 13.2
+        );
+        let landed = moon(got).unwrap();
+        assert!(
+            (landed - 90.0).abs() < 1e-6,
+            "Moon is at {landed} at the return"
+        );
+    }
+
+    #[test]
+    fn longitude_crosses_the_target_and_not_its_antipode() {
+        // Direct motion through the target, and the wrap through 0/360.
+        assert!(longitude_crosses(80.0, 100.0, 90.0));
+        assert!(longitude_crosses(350.0, 10.0, 0.0));
+        // Retrograde motion through the target.
+        assert!(longitude_crosses(100.0, 80.0, 90.0));
+        assert!(longitude_crosses(10.0, 350.0, 0.0));
+        // Arriving on, and leaving from, the target exactly.
+        assert!(longitude_crosses(80.0, 90.0, 90.0));
+        assert!(longitude_crosses(90.0, 100.0, 90.0));
+        // The antipode of a target at 90 is 270, in either direction.
+        assert!(!longitude_crosses(263.0, 276.0, 90.0));
+        assert!(!longitude_crosses(276.0, 263.0, 90.0));
+        // And of a target at 0 it is 180.
+        assert!(!longitude_crosses(170.0, 190.0, 0.0));
+        // Nowhere near either.
+        assert!(!longitude_crosses(10.0, 20.0, 90.0));
+    }
+
+    /// Internal audit finding: `find_return` never checked that the window held
+    /// the target, so with no sign change the bisection collapsed onto one end
+    /// of the window and `Some(end)` came back as a solar return.
+    #[test]
+    fn a_solar_return_whose_search_start_is_several_days_off_is_none() {
+        let natal_lon = 280.0; // the Sun reaches it at day 280
+        for days_off in [3.0, 5.0, -3.0, -5.0, 2.5, -2.5] {
+            let start_jd = BASE_JD + 280.0 + days_off;
+            assert_eq!(
+                solar_return(natal_lon, start_jd, &sun_longitude),
+                None,
+                "search start {days_off} days off, the +/-1 day window holds no return"
+            );
+        }
+    }
+
+    #[test]
+    fn a_solar_return_inside_the_window_is_still_found_and_exact() {
+        let natal_lon = 280.0;
+        for days_off in [-0.9, -0.5, -0.1, 0.1, 0.5, 0.9] {
+            let start_jd = BASE_JD + 280.0 + days_off;
+            let got = solar_return(natal_lon, start_jd, &sun_longitude)
+                .unwrap_or_else(|| panic!("{days_off} days off: no return found"));
+            assert!(
+                (got - (BASE_JD + 280.0)).abs() < 1e-8,
+                "{days_off} days off: return at {} instead of {}",
+                got - BASE_JD,
+                280.0
+            );
+        }
+    }
+
+    /// A body standing exactly on the target at the window's opening sample.
+    #[test]
+    fn a_return_at_the_window_start_is_that_instant() {
+        let got = solar_return(280.0, BASE_JD + 281.0, &sun_longitude);
+        assert_eq!(got, Some(BASE_JD + 280.0), "window opens on the return");
     }
 
     #[test]

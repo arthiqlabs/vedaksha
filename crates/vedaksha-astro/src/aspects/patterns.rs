@@ -246,16 +246,21 @@ fn detect_stelliums(positions: &[BodyPosition], out: &mut Vec<Pattern>) {
         }
     }
 
-    // Enumerate all subsets of size >= 3 that form cliques.
+    // Enumerate all subsets of size >= 3 that form cliques, LARGEST FIRST.
+    // The order is what makes the subsumption check in `find_cliques_of_size`
+    // work: a clique is maximal exactly when no larger clique contains it, and
+    // every larger clique has been emitted by the time its subsets are visited.
     // For typical chart sizes (10-20 bodies) this is fine.
-    for size in 3..=n {
+    for size in (3..=n).rev() {
         find_cliques_of_size(&adjacent, n, size, out);
     }
 }
 
 /// Find all cliques of exactly `size` in the adjacency matrix and emit them as
-/// Stellium patterns. Only add if not already a sub-clique of a larger one
-/// (we use a simple deduplcation: skip if we have already emitted a superset).
+/// Stellium patterns. A clique is skipped if an already-emitted Stellium
+/// contains it, so, with sizes visited in descending order, only maximal
+/// cliques are reported. Two maximal cliques may overlap: conjunction within
+/// orb is not transitive.
 fn find_cliques_of_size(adjacent: &[Vec<bool>], n: usize, size: usize, out: &mut Vec<Pattern>) {
     // Generate combinations of `size` indices.
     let mut combo: Vec<usize> = (0..size).collect();
@@ -379,6 +384,75 @@ mod tests {
         assert!(stellium.body_indices.contains(&0));
         assert!(stellium.body_indices.contains(&1));
         assert!(stellium.body_indices.contains(&2));
+    }
+
+    /// All Stellium patterns in `patterns`, each as its sorted body indices.
+    fn stelliums(patterns: &[Pattern]) -> Vec<Vec<usize>> {
+        patterns
+            .iter()
+            .filter(|p| p.pattern_type == PatternType::Stellium)
+            .map(|p| {
+                let mut indices = p.body_indices.clone();
+                indices.sort_unstable();
+                indices
+            })
+            .collect()
+    }
+
+    /// Internal audit finding: sizes were visited smallest first, so every
+    /// 3-body subset of a 4-body cluster was emitted before the 4-body clique
+    /// that contains it, and the "already covered" check never fired. One
+    /// cluster of four was reported five times.
+    #[test]
+    fn four_mutually_conjunct_bodies_are_one_stellium() {
+        let positions = [pos(10.0), pos(12.0), pos(14.0), pos(16.0)];
+        let aspects = find_aspects(&positions, AspectType::ALL, 1.0);
+        let patterns = detect_patterns(&aspects, &positions);
+        assert_eq!(
+            stelliums(&patterns),
+            vec![vec![0, 1, 2, 3]],
+            "one cluster must be reported once, as its maximal clique"
+        );
+    }
+
+    #[test]
+    fn five_mutually_conjunct_bodies_are_one_stellium() {
+        let positions = [pos(10.0), pos(11.0), pos(12.0), pos(13.0), pos(14.0)];
+        let aspects = find_aspects(&positions, AspectType::ALL, 1.0);
+        let patterns = detect_patterns(&aspects, &positions);
+        assert_eq!(stelliums(&patterns), vec![vec![0, 1, 2, 3, 4]]);
+    }
+
+    /// Conjunction within orb is not transitive: 0 and 9 deg are 9 apart, past
+    /// the 8 deg orb, although each is within it of the bodies between them.
+    /// {0,1,2} and {1,2,3} are both maximal and must both be reported; neither
+    /// is a subset of the other, and no 4-body clique exists.
+    #[test]
+    fn overlapping_maximal_cliques_are_both_reported() {
+        let positions = [pos(0.0), pos(3.0), pos(6.0), pos(9.0)];
+        let aspects = find_aspects(&positions, AspectType::ALL, 1.0);
+        let patterns = detect_patterns(&aspects, &positions);
+        let mut found = stelliums(&patterns);
+        found.sort();
+        assert_eq!(found, vec![vec![0, 1, 2], vec![1, 2, 3]]);
+    }
+
+    #[test]
+    fn two_separate_clusters_are_two_stelliums() {
+        let positions = [
+            pos(10.0),
+            pos(12.0),
+            pos(14.0),
+            pos(16.0),
+            pos(200.0),
+            pos(202.0),
+            pos(204.0),
+        ];
+        let aspects = find_aspects(&positions, AspectType::ALL, 1.0);
+        let patterns = detect_patterns(&aspects, &positions);
+        let mut found = stelliums(&patterns);
+        found.sort();
+        assert_eq!(found, vec![vec![0, 1, 2, 3], vec![4, 5, 6]]);
     }
 
     #[test]

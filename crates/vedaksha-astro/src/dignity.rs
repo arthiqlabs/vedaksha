@@ -50,10 +50,13 @@ pub enum Sign {
 impl Sign {
     /// Convert a 0-based index (0–11) to a `Sign`.
     ///
-    /// # Panics
-    ///
-    /// Panics in debug builds if `idx > 11`. In release builds the value is
-    /// masked to `idx % 12` to keep array bounds safe.
+    /// An index above 11 wraps modulo 12 (`12` is Aries, `13` Taurus) in every
+    /// build profile, debug and release alike; it never panics and never
+    /// indexes out of bounds. The wrap is intended: callers reach this with an
+    /// index read from deserialized chart data (`emit_graph` accepts a
+    /// caller-supplied `sign_index`), and a debug-only panic would be reachable
+    /// from input. A caller that needs an out-of-range index rejected must
+    /// check `idx < 12` itself.
     #[must_use]
     pub fn from_index(idx: u8) -> Self {
         match idx % 12 {
@@ -492,6 +495,18 @@ mod tests {
     #[test]
     fn opposite_cancer_is_capricorn() {
         assert_eq!(Sign::Cancer.opposite(), Sign::Capricorn);
+    }
+
+    /// Internal audit finding: the doc promised a debug-build panic for an index
+    /// above 11 that the body never had. The behaviour is the wrap the doc now
+    /// states, and this pins it in whichever profile the tests run in.
+    #[test]
+    fn from_index_wraps_modulo_twelve_in_every_profile() {
+        assert_eq!(Sign::from_index(11), Sign::Pisces);
+        assert_eq!(Sign::from_index(12), Sign::Aries);
+        assert_eq!(Sign::from_index(13), Sign::Taurus);
+        assert_eq!(Sign::from_index(255), Sign::from_index(255 % 12));
+        assert_eq!(Sign::from_index(255), Sign::Cancer);
     }
 
     #[test]
