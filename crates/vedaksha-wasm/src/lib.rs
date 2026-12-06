@@ -454,8 +454,11 @@ fn cast_chart(
     let last = sidereal_time::local_sidereal_time(jd, geo_lon_rad, dpsi, eps_true);
     let ramc_deg = last * 180.0 / core::f64::consts::PI;
 
-    // Obliquity in degrees
-    let obliquity_deg = obliquity::mean_obliquity(jd_tt) * 180.0 / core::f64::consts::PI;
+    // Obliquity in degrees: the TRUE obliquity, the one the RAMC above was
+    // built with. `compute_houses` takes the obliquity of the apparent equinox
+    // of date; the mean one would leave the nutation in obliquity (up to about
+    // 9 arcsec) in every cusp.
+    let obliquity_deg = eps_true * 180.0 / core::f64::consts::PI;
 
     // Chart config
     let config = vedaksha_astro::chart::ChartConfig {

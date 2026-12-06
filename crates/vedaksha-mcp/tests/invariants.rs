@@ -497,9 +497,10 @@ fn served_ramc_is_built_from_ut1_not_tt() {
     let chart: serde_json::Value = serde_json::from_str(text).unwrap();
     let mc_deg = chart["houses"]["mc"].as_f64().expect("houses.mc missing");
 
-    // Same obliquity the server feeds compute_houses: MEAN obliquity at TT.
+    // Same obliquity the server feeds compute_houses: TRUE obliquity at TT.
     let jd_tt = vedaksha_ephem_core::delta_t::ut1_to_tt(jd_ut1);
-    let eps = obliquity::mean_obliquity(jd_tt); // radians
+    let (_, deps) = nutation::nutation(jd_tt);
+    let eps = obliquity::true_obliquity(jd_tt, deps); // radians
 
     let mc = mc_deg.to_radians();
     let ramc_deg = normalize_degrees((mc.sin() * eps.cos()).atan2(mc.cos()).to_degrees());
@@ -845,4 +846,64 @@ fn emit_graph_still_accepts_a_well_formed_request() {
         .expect("no Chart node");
     let jd = &chart_node["properties"]["Chart"]["julian_day"];
     assert!(jd.is_f64(), "Chart node julian_day is {jd}, not a number");
+}
+
+/// The served cusps come from the TRUE obliquity, the one the RAMC was built
+/// with. `compute_houses` documents its obliquity as the true obliquity of the
+/// apparent equinox of date, consistent with the RAMC, and `local_sidereal_time`
+/// takes the true obliquity too. Passing the mean obliquity here left the
+/// nutation in obliquity (up to about 9 arcsec) in every cusp, which an
+/// internal audit finding flagged.
+///
+/// The expectation is rebuilt from the public building blocks, so this test
+/// cannot pass by agreeing with whatever the server does. Measured on the old
+/// code (mean obliquity): the ascendant differs from the true-obliquity value by
+/// about 1e-3 degrees at this instant, far above the 1e-9 tolerance.
+#[test]
+fn served_cusps_use_the_true_obliquity_that_built_the_ramc() {
+    use vedaksha_astro::houses::{HouseSystem, compute_houses};
+
+    let jd_ut1 = 2_451_544.5_f64;
+    let (lat, lon_east) = (60.0_f64, 77.2090_f64);
+
+    let server = vedaksha_mcp::server::McpServer::new();
+    let request = serde_json::json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": "compute_natal_chart", "arguments": {
+            "julian_day": jd_ut1, "latitude": lat, "longitude": lon_east,
+            "house_system": "Placidus"}}
+    });
+    let response: serde_json::Value =
+        serde_json::from_str(&server.handle_request(&serde_json::to_string(&request).unwrap()))
+            .unwrap();
+    let text = response["result"]["content"][0]["text"]
+        .as_str()
+        .expect("compute_natal_chart returned no content");
+    let chart: serde_json::Value = serde_json::from_str(text).unwrap();
+
+    let jd_tt = vedaksha_ephem_core::delta_t::ut1_to_tt(jd_ut1);
+    let (dpsi, deps) = nutation::nutation(jd_tt);
+    let eps_true = obliquity::true_obliquity(jd_tt, deps);
+    let ramc = sidereal_time::local_sidereal_time(jd_ut1, lon_east.to_radians(), dpsi, eps_true)
+        .to_degrees();
+    let want = compute_houses(ramc, lat, eps_true.to_degrees(), HouseSystem::Placidus);
+
+    let asc = chart["houses"]["asc"].as_f64().expect("houses.asc missing");
+    assert!(
+        (asc - want.asc).abs() < 1e-9,
+        "served ascendant {asc} vs {} from the true obliquity; off by {}",
+        want.asc,
+        (asc - want.asc).abs()
+    );
+    let cusps = chart["houses"]["cusps"]
+        .as_array()
+        .expect("houses.cusps missing");
+    for (i, (got, want)) in cusps.iter().zip(want.cusps.iter()).enumerate() {
+        let got = got.as_f64().expect("cusp is not a number");
+        assert!(
+            (got - want).abs() < 1e-9,
+            "cusp {} served {got} vs {want}",
+            i + 1
+        );
+    }
 }
