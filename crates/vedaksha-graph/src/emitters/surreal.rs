@@ -140,11 +140,16 @@ fn edge_type_table(t: EdgeType) -> &'static str {
 /// `emit_graph` accepts a caller-supplied `ChartGraph`, and [`NodeId`] is a
 /// newtype over `String`, so ids are not all ours.
 ///
+/// A backslash is dropped too: wherever the parser reads it as an escape, an
+/// id ending in `\` would escape the closing bracket added here and leave the
+/// record ID open. Node ids never need a backslash, so dropping it is safe
+/// whichever way the parser reads one.
+///
 /// [`NodeId`]: crate::ids::NodeId
 fn sanitize_surreal_id(id: &str) -> String {
     let cleaned: String = id
         .chars()
-        .filter(|c| *c != '⟨' && *c != '⟩' && (*c as u32) >= 0x20)
+        .filter(|c| *c != '⟨' && *c != '⟩' && *c != '\\' && (*c as u32) >= 0x20)
         .collect();
     format!("⟨{cleaned}⟩")
 }
@@ -519,5 +524,7 @@ mod tests {
         assert_eq!(out.matches('⟨').count(), 1, "{out}");
         // The benign case is untouched apart from the wrapper.
         assert_eq!(sanitize_surreal_id("sign:aries"), "⟨sign:aries⟩");
+        // A trailing backslash would escape the closing bracket.
+        assert_eq!(sanitize_surreal_id("chart:x\\"), "⟨chart:x⟩");
     }
 }

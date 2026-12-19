@@ -3303,10 +3303,20 @@ mod tests {
     }
 
     #[test]
-    fn search_transits_body_table_length_is_the_bodies_cap() {
+    fn search_transits_body_table_names_each_body_once() {
+        // The table's length is the `bodies` cap by its type, so only
+        // distinctness can fail here: a repeated name would let a capped list
+        // miss a body. Bodies are compared too, so two names for one body fail.
+        let mut bodies: Vec<_> = SEARCH_TRANSIT_BODIES
+            .iter()
+            .map(|(_, b)| format!("{b:?}"))
+            .collect();
+        bodies.sort_unstable();
+        bodies.dedup();
         assert_eq!(
+            bodies.len(),
             SEARCH_TRANSIT_BODIES.len(),
-            crate::tools::search_transits::MAX_TRANSIT_BODIES
+            "the table names a body twice"
         );
         let mut names: Vec<_> = SEARCH_TRANSIT_BODIES.iter().map(|(n, _)| *n).collect();
         names.sort_unstable();

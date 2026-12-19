@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import http.client
 import os
 import shutil
 import struct
@@ -114,19 +115,22 @@ def fetch_manifest_file(filename: str, expected_sha: str, expected_size: int) ->
     print(f"  [fetch] {url}")
     try:
         urllib.request.urlretrieve(url, out_path)
-    except (urllib.error.URLError, urllib.error.HTTPError, OSError) as exc:
+    except (urllib.error.URLError, http.client.HTTPException, OSError) as exc:
         raise SourceUnreachable(f"failed to fetch {url}: {exc}") from exc
 
     size = os.path.getsize(out_path)
+    if size < expected_size:
+        # A short file is a transfer that stopped early (FTP reports no
+        # length, so urlretrieve cannot notice), not drift.
+        os.remove(out_path)
+        raise SourceUnreachable(
+            f"{url} sent {size:,} of {expected_size:,} bytes"
+        )
     actual = sha256_of(out_path)
     if actual != expected_sha:
         raise RuntimeError(
             f"SHA256 mismatch for {filename}: expected {expected_sha}, got {actual}"
         )
-    if size != expected_size:
-        # Size mismatch with sha match is impossible; size mismatch alone
-        # (without sha mismatch) cannot occur. Defensive log only.
-        print(f"  [warn] {filename} size {size} differs from expected {expected_size}")
     print(f"  [ok]    {filename}  sha256 verified  ({size:,} bytes)")
     return out_path
 

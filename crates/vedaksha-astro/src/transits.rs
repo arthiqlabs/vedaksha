@@ -276,6 +276,27 @@ fn scan_for_crossings(
     get_longitude: &(dyn Fn(usize, f64) -> Option<f64> + Sync),
     events: &mut Vec<TransitEvent>,
 ) {
+    // A sample exactly on zero is credited to the window it ENDS (see
+    // `crosses_zero`), so the first sample, which ends no window, needs its own
+    // check: without it a body exact at `start_jd` is never reported.
+    if let Some(&(t0, Some(lon0))) = coarse.first()
+        && aspect_function(lon0, natal_lon, search_angle) == 0.0
+    {
+        let orb = (angle::angular_separation(lon0, natal_lon) - aspect_angle).abs();
+        if orb <= config.max_orb {
+            events.push(TransitEvent {
+                transiting_body: body_name.to_owned(),
+                natal_body: natal_name.to_owned(),
+                aspect_type: aspect_name.to_owned(),
+                exact_jd: t0,
+                // Every reported crossing is one the orb closed into (see
+                // `orb_closing_into_crossing`); the sample before `start_jd`
+                // is outside the window, so this one is stated, not measured.
+                applying: true,
+                exact_orb: orb,
+            });
+        }
+    }
     for window in coarse.windows(2) {
         let (t, prev_lon) = window[0];
         let (next_t, curr_lon) = window[1];
@@ -583,6 +604,26 @@ mod tests {
             "Expected near day 30, got {}",
             first.exact_jd
         );
+    }
+
+    #[test]
+    fn a_crossing_exactly_at_start_jd_is_reported_once() {
+        // Internal audit finding: an exact sample is credited to the window it
+        // ends, and the first sample ends none, so a body exact at `start_jd`
+        // was dropped. The Sun at 1 deg/day is at 0 deg at BASE_JD, exact on a
+        // natal point at 0 deg.
+        let config = TransitSearchConfig {
+            natal_positions: vec![("NatalPoint".into(), 0.0)],
+            start_jd: BASE_JD,
+            end_jd: BASE_JD + 10.0,
+            transiting_bodies: vec![("Sun".into(), 0)],
+            aspect_types: vec![("Conjunction".into(), 0.0)],
+            max_orb: 1.0,
+            step_size: 1.0,
+        };
+        let events = search_transits(&config, &linear_longitude);
+        assert_eq!(events.len(), 1, "expected one event, got {events:?}");
+        assert!((events[0].exact_jd - BASE_JD).abs() < 1e-9, "{events:?}");
     }
 
     #[test]

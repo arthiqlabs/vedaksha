@@ -18,6 +18,7 @@ Copyright (c) 2026 ArthIQ Labs LLC. All rights reserved.
 
 import argparse
 import hashlib
+import http.client
 import os
 import re
 import shutil
@@ -140,6 +141,12 @@ def download_file(suffix: str) -> str:
                 # endless answer is rejected without being buffered.
                 data = resp.read(expected_size + 1)
                 out.write(data)
+            if len(data) < expected_size:
+                # A short body is a transfer that stopped early, not a changed
+                # file: counting it as a mismatch would read a network fault
+                # as upstream drift under --verify.
+                print(f"  Failed: {url} sent {len(data):,} of {expected_size:,} bytes")
+                continue
             actual_sha = sha256_of(tmp_path)
             if actual_sha != expected_sha:
                 print(f"  sha256 mismatch from {url}: expected {expected_sha}, got {actual_sha}")
@@ -149,7 +156,9 @@ def download_file(suffix: str) -> str:
             tmp_path = ""
             print(f"  Downloaded {filename} ({len(data):,} bytes, sha256 verified)")
             return filepath
-        except (urllib.error.URLError, OSError) as e:
+        except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
+            # HTTPException covers IncompleteRead, a connection that drops
+            # mid-body; it is not an OSError and used to escape as a traceback.
             print(f"  Failed: {e}")
             continue
         finally:

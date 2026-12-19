@@ -206,40 +206,26 @@ pub fn find_aspects(
 /// and the stepped one, so the answer does not depend on which body is listed
 /// first.
 fn determine_motion(lon1: f64, lon2: f64, relative_speed: f64, target_angle: f64) -> AspectMotion {
-    let diff = vedaksha_math::angle::normalize_degrees(lon1 - lon2);
-
-    // Simulate one tiny step forward to see if orb shrinks or grows.
-    let future_diff =
-        vedaksha_math::angle::normalize_degrees((lon1 + relative_speed * 0.01) - lon2);
-
-    let current_orb = orb_from_diff(diff, target_angle);
-    let future_orb = orb_from_diff(future_diff, target_angle);
-
-    if future_orb < current_orb {
+    // The separation `|d|`, with `d` the signed short-way difference in
+    // (-180, 180], changes at `relative_speed` signed by the side body 1 is on.
+    // The orb is `||d| - target|`, so it closes exactly when the separation's
+    // rate and the offset from exact have opposite signs. This is the
+    // derivative itself, where a finite forward step misread the motion
+    // whenever the orb was smaller than the step's travel.
+    let d = vedaksha_math::angle::normalize_degrees(lon1 - lon2 + 180.0) - 180.0;
+    let offset_from_exact = d.abs() - target_angle;
+    let separation_rate = if d == 0.0 {
+        relative_speed.abs()
+    } else if d == -180.0 {
+        -relative_speed.abs()
+    } else {
+        d.signum() * relative_speed
+    };
+    if offset_from_exact.signum() * separation_rate < 0.0 && offset_from_exact != 0.0 {
         AspectMotion::Applying
     } else {
         AspectMotion::Separating
     }
-}
-
-/// Compute how far `diff` (a normalized [0,360) angle) is from an aspect of
-/// `target_angle`.
-///
-/// `diff` is a directed difference `lon1 - lon2`, so a pair `target_angle`
-/// apart shows up as `target_angle` when body 1 leads and as
-/// `360 - target_angle` when body 1 trails. Both are the same aspect, so the
-/// orb is the distance to the nearer of the two, each taken the short way
-/// round the circle. For a conjunction (0) and an opposition (180) the two
-/// targets coincide, which is why only those two were ever right with a single
-/// target.
-fn orb_from_diff(diff: f64, target_angle: f64) -> f64 {
-    let mut nearest = f64::INFINITY;
-    for target in [target_angle, 360.0 - target_angle] {
-        for wrap in [-360.0, 0.0, 360.0] {
-            nearest = nearest.min((diff - target + wrap).abs());
-        }
-    }
-    nearest
 }
 
 #[cfg(test)]
@@ -389,6 +375,34 @@ mod tests {
             .find(|a| a.aspect_type == kind)
             .unwrap_or_else(|| panic!("{case}: no {kind:?} found in {aspects:?}"))
             .motion
+    }
+
+    #[test]
+    fn motion_is_right_when_the_orb_is_under_one_step_of_travel() {
+        // Internal audit finding: motion was read from a forward step of 0.01
+        // day, so a fast mover within that step's travel of exact (the Moon at
+        // ~13 deg/day travels 0.13 deg) stepped THROUGH exact and was reported
+        // separating while still closing. Hand-derived: the still body sits
+        // 120.05 deg ahead, the mover advances, so the separation shrinks
+        // toward 120 and the trine is applying.
+        let case = "Moon-speed mover 0.05 deg short of an exact trine";
+        for positions in [
+            [pos(0.0, 13.0), pos(120.05, 0.0)],
+            [pos(120.05, 0.0), pos(0.0, 13.0)],
+        ] {
+            let aspects = find_aspects(&positions, &[AspectType::Trine], 1.0);
+            assert_eq!(
+                motion_of(&aspects, AspectType::Trine, case),
+                AspectMotion::Applying,
+                "{case}"
+            );
+        }
+        // The same pair just past exact is separating.
+        let past = find_aspects(&[pos(0.0, 13.0), pos(119.95, 0.0)], &[AspectType::Trine], 1.0);
+        assert_eq!(
+            motion_of(&past, AspectType::Trine, "just past exact"),
+            AspectMotion::Separating
+        );
     }
 
     #[test]

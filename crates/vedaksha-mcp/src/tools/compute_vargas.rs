@@ -403,7 +403,9 @@ mod tests {
         let resolved = resolve_divisions(&all).unwrap();
         let types: Vec<VargaType> = resolved.iter().map(|(_, v)| *v).collect();
         assert_eq!(types, VargaType::ALL);
-        assert_eq!(MAX_DIVISIONS, VargaType::ALL.len());
+        // A literal, because MAX_DIVISIONS is defined as VargaType::ALL.len():
+        // adding a varga must be a deliberate change to the published cap.
+        assert_eq!(MAX_DIVISIONS, 16);
     }
 
     #[test]

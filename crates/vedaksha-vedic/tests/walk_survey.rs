@@ -38,7 +38,6 @@ use vedaksha_ephem_core::coordinates::{
 };
 use vedaksha_ephem_core::delta_t::ut1_to_tt;
 use vedaksha_ephem_core::jpl::AU_KM;
-use vedaksha_ephem_core::obliquity::mean_obliquity;
 use vedaksha_vedic::graha::Graha;
 use vedaksha_vedic::kala_mana::{MasaScheme, MasaSpan, lunar_month_span, year_turnover};
 use vedaksha_vedic::khagola::{
@@ -280,9 +279,9 @@ impl Src {
         }
     }
 
-    /// The Sun's apparent `(ra, dec)` by the mean obliquity:
+    /// The Sun's apparent `(ra, dec)` by the true obliquity:
     /// `vedaksha_astro::riseset::sun_equatorial_deg`'s.
-    fn sun_eq_mean(&self, t: f64) -> Option<(f64, f64)> {
+    fn sun_eq_true(&self, t: f64) -> Option<(f64, f64)> {
         self.tick();
         match &self.walked {
             None => sun_equatorial_deg(&PROVIDER, t),
@@ -291,7 +290,7 @@ impl Src {
                     w.fell_back();
                     return sun_equatorial_deg(&PROVIDER, t);
                 };
-                let eps = mean_obliquity(ut1_to_tt(t)).to_degrees();
+                let eps = frame_for(ut1_to_tt(t)).true_obliquity().to_degrees();
                 Some(ecliptic_to_equatorial_deg(
                     c.longitude.to_degrees(),
                     c.latitude.to_degrees(),
@@ -1034,7 +1033,7 @@ fn walk_survey() {
             y0 + 368.0,
             &[],
             |src| {
-                let f = |t: f64| src.sun_eq_mean(t);
+                let f = |t: f64| src.sun_eq_true(t);
                 days.iter()
                     .flat_map(|&d| {
                         let r = sun_rise_set(d, LAT, LON, 0.0, &f);
@@ -1186,7 +1185,7 @@ fn grahana_times(g: &Grahana) -> [f64; 3] {
 fn run_muhurta(src: &Src, start: f64, end: f64) -> Vec<MuhurtaAssessment> {
     let moon = |t: f64| src.lon(Body::Moon, t).map(|l| Src::sidereal(l, t));
     let sun = |t: f64| src.lon(Body::Sun, t).map(|l| Src::sidereal(l, t));
-    let sun_eq = |t: f64| src.sun_eq_mean(t);
+    let sun_eq = |t: f64| src.sun_eq_true(t);
     search_muhurta(start, end, LAT, LON, 0.0, 330, &moon, &sun, &sun_eq, 0.0)
 }
 
