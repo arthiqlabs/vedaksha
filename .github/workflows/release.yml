@@ -166,12 +166,26 @@ jobs:
     name: Publish to crates.io
     needs: [version-check, test]
     runs-on: ubuntu-latest
+    # id-token lets crates-io-auth-action trade this run's OIDC token for a
+    # 30-minute crates.io publish token (trusted publishing, configured per
+    # crate under Settings > Trusted Publishing on crates.io).
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+      # Until every crate has a trusted publisher, or if the exchange fails,
+      # the stored token is used instead: crates.io accepts both during a
+      # transition. The trusted token lasts 30 minutes; if a long index wait
+      # outlives it, a publish fails and a rerun skips what is published.
+      - name: Authenticate to crates.io (trusted publishing)
+        id: auth
+        continue-on-error: true
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
       - name: Publish crates
         env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token || secrets.CARGO_REGISTRY_TOKEN }}
         run: |
           set -eo pipefail
           tag="${GITHUB_REF_NAME#v}"
@@ -225,7 +239,9 @@ jobs:
               indexed=0
               for i in $(seq 1 60); do
                 idx="https://index.crates.io/$(printf '%s' "$crate" | cut -c1-2)/$(printf '%s' "$crate" | cut -c3-4)/$crate"
-                if curl -sf "$idx" 2>/dev/null | grep -q "\"vers\":\"$tag\""; then
+                # Not `curl | grep -q`: under pipefail, grep exiting at the first
+                # match can SIGPIPE curl and fail the whole pipeline (SC2337).
+                if grep -q "\"vers\":\"$tag\"" <<<"$(curl -sf "$idx" 2>/dev/null)"; then
                   echo "indexed $crate@$tag after ~$((i * 5))s"
                   indexed=1
                   break
@@ -268,6 +284,9 @@ jobs:
     name: Publish to PyPI
     needs: [version-check, test]
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -283,16 +302,29 @@ jobs:
       - name: Build wheel + sdist
         working-directory: bindings/python
         run: |
-          pip install build twine
+          pip install build
           python -m build
-      - name: Publish to PyPI
-        working-directory: bindings/python
-        env:
-          TWINE_USERNAME: __token__
-          TWINE_PASSWORD: ${{ secrets.PYPI_API_TOKEN }}
-        # --skip-existing is safe here because version-check already guarantees
-        # the version was bumped; it only no-ops on a re-run of this same tag.
-        run: twine upload --skip-existing dist/*
+      # Trusted publishing (no password given) also uploads signed digital
+      # attestations for each file. skip-existing is safe because
+      # version-check already guarantees the version was bumped; it only
+      # no-ops on a re-run of this same tag.
+      - name: Publish to PyPI (trusted publishing)
+        id: pypi_trusted
+        continue-on-error: true
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: bindings/python/dist/
+          skip-existing: true
+      # Fallback while the PyPI trusted publisher is not configured: the
+      # stored token. Remove this step and the secret once trusted publishing
+      # has published a release.
+      - name: Publish to PyPI (token fallback)
+        if: steps.pypi_trusted.outcome == 'failure'
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: bindings/python/dist/
+          skip-existing: true
+          password: ${{ secrets.PYPI_API_TOKEN }}
 
   docker:
     name: Push Docker image (multi-arch)
@@ -358,6 +390,14 @@ jobs:
     name: Create GitHub Release
     needs: [build-mcp, wasm, test]
     runs-on: ubuntu-latest
+    # contents: write creates the release. The other three let actions/attest
+    # sign a SLSA build provenance attestation for every attached file, which
+    # a user checks with `gh attestation verify <file> -R arthiqlabs/vedaksha`.
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+      artifact-metadata: write
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
@@ -370,6 +410,12 @@ jobs:
         with:
           name: vedaksha-wasm
           path: vedaksha-wasm
+      - name: Attest build provenance for the release files
+        uses: actions/attest@v4
+        with:
+          subject-path: |
+            mcp-*/**/*
+            vedaksha-wasm/**/*
       - name: Create Release
         uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
         with:
