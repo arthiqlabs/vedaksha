@@ -371,7 +371,13 @@ class McpServer:
             return json.dumps(_PARSE_ERROR)
         if _is_notification(request):
             return None
-        return json.dumps(self.handle(request))
+        try:
+            return json.dumps(self.handle(request))
+        except RecursionError:
+            # Nesting the parser accepted (CPython 3.14+ parses far deeper on
+            # Linux) but re-encoding it for the engine overflowed. The engine's
+            # own parser stops at depth 128 with a parse error, so answer that.
+            return json.dumps(_PARSE_ERROR)
 
     def handle_http(
         self,
@@ -406,7 +412,11 @@ class McpServer:
             rejection = _header_rejection(request, protocol_version, mcp_method, mcp_name)
             if rejection is not None:
                 return 400, rejection
-        response = self.handle(request)
+        try:
+            response = self.handle(request)
+        except RecursionError:
+            # See handle_raw: too deep to re-encode for the engine.
+            return 400, json.dumps(_PARSE_ERROR)
         return _status_for(request, response), json.dumps(response)
 
 

@@ -47,6 +47,24 @@ def test_hostile_json_is_a_parse_error_not_an_exception(server: McpServer) -> No
         assert json.loads(body)["error"]["code"] == -32700
 
 
+def test_nesting_too_deep_to_re_encode_is_a_parse_error(
+    server: McpServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # On Linux, CPython 3.14+ parses 100000 levels of nesting, and the
+    # RecursionError moved to re-encoding the request for the engine inside
+    # handle() (CI on 2f1d156). macOS Python encodes it without overflowing,
+    # so raise that error directly to run the path on every platform.
+    def overflow(_request: object) -> object:
+        raise RecursionError("Stack overflow while encoding a JSON object")
+
+    monkeypatch.setattr(server, "handle", overflow)
+    request = '{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}'
+    assert json.loads(server.handle_raw(request))["error"]["code"] == -32700
+    status, body = server.handle_http(request)
+    assert status == 400
+    assert json.loads(body)["error"]["code"] == -32700
+
+
 def test_handle_raw_initialized_notification_gets_no_reply(server: McpServer) -> None:
     # Every MCP client sends this after `initialize`; it has no `id`, and
     # JSON-RPC 2.0 forbids answering a notification.
