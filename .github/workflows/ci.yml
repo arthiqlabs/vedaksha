@@ -287,7 +287,7 @@ jobs:
       # so before this job the only mechanical check that the declared MSRV
       # still held was the release Docker image building on rust:1.89-slim —
       # i.e. the claim was verified at tag time, or not at all.
-      - uses: dtolnay/rust-toolchain@1.89
+      - uses: dtolnay/rust-toolchain@1.120
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Check at the declared MSRV
         # RUSTUP_TOOLCHAIN overrides rust-toolchain.toml, which would otherwise
