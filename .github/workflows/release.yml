@@ -214,15 +214,28 @@ jobs:
             # at <1 s for vedaksha-math@9.4.1), timeout is 300 s, and the last
             # crate needs no wait at all. The fixed `sleep 60` this replaces
             # cost ~7 min per release, ~6 of them idle.
+            #
+            # If the wait runs out, STOP. The next crate depends on this one and
+            # cargo resolves it against the index, so publishing it now fails
+            # and leaves a half-released set (v10.0.1, run 40277529553: the
+            # index was frozen for hours, the wait expired silently, and
+            # vedaksha-ephem-core failed on vedaksha-math ^10.0.1). Rerunning
+            # the job is safe: crates already on crates.io are skipped above.
             if [ "$crate" != "vedaksha" ]; then
+              indexed=0
               for i in $(seq 1 60); do
                 idx="https://index.crates.io/$(printf '%s' "$crate" | cut -c1-2)/$(printf '%s' "$crate" | cut -c3-4)/$crate"
                 if curl -sf "$idx" 2>/dev/null | grep -q "\"vers\":\"$tag\""; then
                   echo "indexed $crate@$tag after ~$((i * 5))s"
+                  indexed=1
                   break
                 fi
                 sleep 5
               done
+              if [ "$indexed" != 1 ]; then
+                echo "::error::$crate@$tag not in the crates.io sparse index after 300 s; stopping before the crates that depend on it. Rerun the job once the index serves it."
+                exit 1
+              fi
             fi
           done
 
@@ -230,6 +243,11 @@ jobs:
     name: Publish to npm
     needs: [wasm, version-check, test]
     runs-on: ubuntu-latest
+    # id-token lets npm sign a provenance statement tying the package to this
+    # workflow run (https://docs.npmjs.com/generating-provenance-statements/).
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
@@ -244,7 +262,7 @@ jobs:
         working-directory: crates/vedaksha-wasm/pkg
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: npm publish --access public
+        run: npm publish --provenance --access public
 
   publish-pypi:
     name: Publish to PyPI
