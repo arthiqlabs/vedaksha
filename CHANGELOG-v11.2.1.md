@@ -50,3 +50,12 @@ at the start of a search, which is now returned.
   source, not as drift.** A dropped connection used to fail the VSOP87A check
   with a traceback, and a short file failed either check as if the
   coefficients had changed.
+
+## Dependencies
+
+- **`serde_json` 1.0.157 in the lockfile** for the MCP server binaries, the
+  Docker image and the WebAssembly package, which ship with it. 1.0.154 is
+  affected by RUSTSEC-2026-0649, RUSTSEC-2026-0650 (a stack overflow when
+  parsing untrusted input) and RUSTSEC-2026-0659. `serde`, `serde_derive`,
+  `serde_core` and `pin-project-lite` move off yanked versions. Library users
+  resolve their own versions and should update `serde_json` too.
