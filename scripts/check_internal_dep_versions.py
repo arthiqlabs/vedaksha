@@ -134,6 +134,11 @@ def main() -> int:
                         f"\"{m.group(2)}\", workspace major is {major}"
                     )
 
+    if snippets == 0:
+        print("check_internal_dep_versions: found no install snippet "
+              '(`vedaksha = "N"`) in any published README.md or lib.rs; the '
+              "snippet format changed and that half of this check is blind")
+        return 1
     if checked == 0:
         print("check_internal_dep_versions: found no intra-workspace dependencies "
               "at all — the manifest layout changed and this check is blind")
