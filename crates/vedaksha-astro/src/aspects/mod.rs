@@ -398,7 +398,11 @@ mod tests {
             );
         }
         // The same pair just past exact is separating.
-        let past = find_aspects(&[pos(0.0, 13.0), pos(119.95, 0.0)], &[AspectType::Trine], 1.0);
+        let past = find_aspects(
+            &[pos(0.0, 13.0), pos(119.95, 0.0)],
+            &[AspectType::Trine],
+            1.0,
+        );
         assert_eq!(
             motion_of(&past, AspectType::Trine, "just past exact"),
             AspectMotion::Separating
