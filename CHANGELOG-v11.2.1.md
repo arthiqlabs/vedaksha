@@ -1,7 +1,9 @@
-# Unreleased
+# v11.2.1
 
-The version number and the release date are set by the release step, which
-renames this file to `CHANGELOG-vX.Y.Z.md`.
+Patch release of internal audit follow-ups. Some change a value a caller
+reads: the house cusps of `compute_natal_chart` on the MCP server and the
+WebAssembly binding, the `motion` of an aspect near exact, and a transit exact
+at the start of a search, which is now returned.
 
 ## House cusps on the MCP server and the WebAssembly binding
 
