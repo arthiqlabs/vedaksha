@@ -28,11 +28,17 @@ the Python engine shim) is never resolved against crates.io and is skipped. A
 path-only entry with no `version` is allowed in `dev-dependencies` only — cargo
 strips those on publish — and is an error in any section that is resolved.
 
+It also checks the install snippets a user copies, `vedaksha = "N"` in a
+published crate's README.md or its lib.rs docs: N must be the workspace
+major. The facade's snippet said "10" through v11.2.1, so a copy-paste
+resolved to the previous major.
+
 Exit 0 if every pin matches, 1 with a list otherwise.
 """
 
 from __future__ import annotations
 
+import re
 import sys
 import tomllib
 from pathlib import Path
@@ -106,6 +112,28 @@ def main() -> int:
             for name, spec in table.items():
                 check(str(rel), section, name, spec)
 
+    # Install snippets: a line that is only `name = "N..."` (optionally after
+    # `//! `), for a published member, must name the workspace major.
+    major = version.split(".")[0]
+    snippet = re.compile(r'^(?://! )?([a-z][a-z-]*) = "(\d+)[^"]*"\s*$')
+    snippets = 0
+    for crate, manifest_path in members.items():
+        if crate not in published:
+            continue
+        for doc in (manifest_path.parent / "README.md", manifest_path.parent / "src" / "lib.rs"):
+            if not doc.exists():
+                continue
+            for n, line in enumerate(doc.read_text(encoding="utf-8").splitlines(), 1):
+                m = snippet.match(line)
+                if not m or m.group(1) not in members:
+                    continue
+                snippets += 1
+                if m.group(2) != major:
+                    problems.append(
+                        f"{doc.relative_to(ROOT)}:{n} install snippet {m.group(1)} = "
+                        f"\"{m.group(2)}\", workspace major is {major}"
+                    )
+
     if checked == 0:
         print("check_internal_dep_versions: found no intra-workspace dependencies "
               "at all — the manifest layout changed and this check is blind")
@@ -116,7 +144,8 @@ def main() -> int:
         for p in problems:
             print(f"  {p}")
         return 1
-    print(f"OK: {checked} intra-workspace dependency requirements all = {version}")
+    print(f"OK: {checked} intra-workspace dependency requirements all = {version}; "
+          f"{snippets} install snippets name major {major}")
     return 0
 
 

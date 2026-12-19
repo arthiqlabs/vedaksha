@@ -11,7 +11,7 @@
 //!
 //! ```toml
 //! [dependencies]
-//! vedaksha = "10"
+//! vedaksha = "11"
 //! ```
 //!
 //! # Quick start

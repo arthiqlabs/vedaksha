@@ -6,7 +6,7 @@ Rust ephemeris and Vedic astrology (Jyotish) engine: natal charts and kundli (ku
 
 ```toml
 [dependencies]
-vedaksha = "10"
+vedaksha = "11"
 ```
 
 ```rust

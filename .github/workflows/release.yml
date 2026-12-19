@@ -334,6 +334,33 @@ jobs:
       contents: read
       packages: write
     steps:
+      # :latest only when this tag is the newest release, as publish-docker.yml
+      # already does: a patch on an older line (v10.0.1 after v11.x) must not
+      # move :latest backwards.
+      - name: Decide the image tags
+        id: tags
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -eo pipefail
+          newest=$(git ls-remote --tags "https://github.com/${GITHUB_REPOSITORY}.git" 'refs/tags/v*' \
+            | sed -n 's#^.*refs/tags/\(v[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$#\1#p' \
+            | sort -V | tail -n 1)
+          echo "newest release tag: $newest"
+          if [ -z "$newest" ]; then
+            echo "::error::no release tags found"
+            exit 1
+          fi
+          {
+            echo "tags<<EOF"
+            echo "ghcr.io/arthiqlabs/vedaksha-mcp-server:$TAG"
+            if [ "$TAG" = "$newest" ]; then
+              echo "ghcr.io/arthiqlabs/vedaksha-mcp-server:latest"
+            else
+              echo "::notice::$TAG is not the newest release ($newest); not pushing :latest" >&2
+            fi
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v7
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -349,9 +376,7 @@ jobs:
           # TARGETARCH in the Dockerfile selects codegen per platform, so the
           # AVX2 flag applies only to amd64 and arm64 builds on NEON baseline.
           platforms: linux/amd64,linux/arm64
-          tags: |
-            ghcr.io/arthiqlabs/vedaksha-mcp-server:latest
-            ghcr.io/arthiqlabs/vedaksha-mcp-server:${{ github.ref_name }}
+          tags: ${{ steps.tags.outputs.tags }}
 
   publish-mcp-registry:
     name: Publish to MCP Registry
@@ -388,7 +413,9 @@ jobs:
 
   github-release:
     name: Create GitHub Release
-    needs: [build-mcp, wasm, test]
+    # version-check too: a tag whose manifests disagree with it publishes no
+    # package, so it must not get a GitHub release of mislabelled binaries.
+    needs: [version-check, build-mcp, wasm, test]
     runs-on: ubuntu-latest
     # contents: write creates the release. The other three let actions/attest
     # sign a SLSA build provenance attestation for every attached file, which

@@ -363,7 +363,11 @@ class McpServer:
         """
         try:
             request = json.loads(raw)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
+            # ValueError, not only JSONDecodeError (its subclass): an integer
+            # past Python's digit limit raises plain ValueError, and deep
+            # nesting raises RecursionError. Either used to escape and end
+            # the stdio loop on one hostile line.
             return json.dumps(_PARSE_ERROR)
         if _is_notification(request):
             return None
@@ -389,7 +393,8 @@ class McpServer:
         """
         try:
             request = json.loads(raw)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
+            # See handle_raw for why ValueError and RecursionError.
             # Input the server cannot accept is an HTTP error, not a 200 that
             # carries one: the Streamable HTTP rule is that a server that
             # cannot accept the input "MUST return an HTTP error status code
@@ -488,8 +493,12 @@ def _build_http_server(
             prefix = "Bearer "
             if not header.startswith(prefix):
                 return False
-            # Constant-time compare to avoid leaking the token via timing.
-            return hmac.compare_digest(header[len(prefix):], token or "")
+            # Constant-time compare to avoid leaking the token via timing, on
+            # UTF-8 bytes because compare_digest refuses a non-ASCII str: a
+            # header like "Bearer \u00e9" raised TypeError instead of a 401.
+            return hmac.compare_digest(
+                header[len(prefix):].encode("utf-8"), (token or "").encode("utf-8")
+            )
 
         def _read_body(self) -> bytes:
             """The POST body, framed by chunked transfer coding or ``Content-Length``.

@@ -36,6 +36,17 @@ def test_handle_raw_bad_json_is_parse_error(server: McpServer) -> None:
     assert resp["error"]["code"] == -32700
 
 
+def test_hostile_json_is_a_parse_error_not_an_exception(server: McpServer) -> None:
+    # A 5000-digit integer raises plain ValueError (Python's int digit
+    # limit) and deep nesting raises RecursionError; neither is a
+    # JSONDecodeError, and either used to escape handle_raw and handle_http.
+    for raw in ['{"a":' + "1" * 5000 + "}", "[" * 100000 + "]" * 100000]:
+        assert json.loads(server.handle_raw(raw))["error"]["code"] == -32700
+        status, body = server.handle_http(raw)
+        assert status == 400
+        assert json.loads(body)["error"]["code"] == -32700
+
+
 def test_handle_raw_initialized_notification_gets_no_reply(server: McpServer) -> None:
     # Every MCP client sends this after `initialize`; it has no `id`, and
     # JSON-RPC 2.0 forbids answering a notification.

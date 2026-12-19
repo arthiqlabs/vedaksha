@@ -72,8 +72,8 @@ wasm:
 	./bindings/python/scripts/build-wasm.sh
 
 # Not part of `gate`: needs data/de440s.bsp, reaches the network, and takes
-# tens of minutes. This is the pre-tag tier, and the tag IS the release —
-# release.yml runs no tests of its own.
+# tens of minutes. This is the pre-tag tier: release.yml's own test job runs
+# the debug suite only, without --include-ignored.
 validate:
 	$(CARGO) test --workspace --release --locked -- --include-ignored
 

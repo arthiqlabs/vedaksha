@@ -9,8 +9,10 @@ use serde::{Deserialize, Serialize};
 
 /// Data classification for GDPR/DPDP compliance.
 ///
-/// Propagates to all emitted graph nodes so downstream systems
-/// know the privacy level of the data.
+/// Carried by the Chart node of a graph (and written with that node by the
+/// emitters that write node properties), so downstream systems know the
+/// privacy level of the data. Planet, house and other nodes do not carry it;
+/// read it from the chart they belong to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DataClassification {
     /// No personal data — computed from coordinates only.

@@ -313,6 +313,10 @@ def test_a_post_without_the_token_is_401_and_never_reaches_the_engine() -> None:
         assert engine.calls == []
         assert send(port, "POST", headers=AUTH, body=LIST)[0] == 200
         assert len(engine.calls) == 1
+        # A non-ASCII token is a 401, not a dropped connection: http.client
+        # sends it as latin-1, and compare_digest refuses a non-ASCII str.
+        assert send(port, "POST", headers={"Authorization": "Bearer \u00e9"}, body=LIST)[0] == 401
+        assert len(engine.calls) == 1
 
 
 # -- Body framing ------------------------------------------------------------
