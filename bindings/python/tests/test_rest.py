@@ -51,6 +51,12 @@ def test_auth_enforced_when_token_set() -> None:
         "/v1/compute_natal_chart", json=body, headers={"Authorization": "Bearer sek"}
     )
     assert ok.status_code == 200
+    # A wrong token of the same length, a longer one sharing the prefix, and a
+    # non-ASCII one are all refused, never a 500.
+    # The last goes as raw UTF-8 bytes, since a client may refuse a non-ASCII str.
+    for header in ("Bearer sel", "Bearer sekk", "Bearer s\u00e9k".encode()):
+        r = client.post("/v1/compute_natal_chart", json=body, headers={"Authorization": header})
+        assert r.status_code == 401, repr(header)
 
 
 def test_a_body_key_called_name_or_self_is_a_tool_argument_not_a_500(

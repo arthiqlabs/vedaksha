@@ -16,6 +16,7 @@ Requires the ``rest`` extra::
 """
 from __future__ import annotations
 
+import hmac
 import os
 from typing import Any, Optional
 
@@ -50,7 +51,12 @@ def create_app(*, token: Optional[str] = None) -> "FastAPI":
         if token is None:
             return
         expected = f"Bearer {token}"
-        if authorization != expected:
+        # Constant-time, as the MCP HTTP server does: `!=` stops at the first
+        # differing character and leaks the token's prefix through timing.
+        # Bytes, because compare_digest refuses a non-ASCII str.
+        if authorization is None or not hmac.compare_digest(
+            authorization.encode("utf-8"), expected.encode("utf-8")
+        ):
             raise HTTPException(status_code=401, detail="unauthorized")
 
     @app.get("/v1/tools")
