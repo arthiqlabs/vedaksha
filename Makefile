@@ -74,8 +74,8 @@ portability:
 wasm:
 	./bindings/python/scripts/build-wasm.sh
 
-# Part of `gate`. Runs ci.yml's `python` job on Linux CPython 3.14 (the
-# official Docker build) in a container, so Linux-only failures in the Python
+# Part of `gate`. Runs ci.yml's `python` job on Linux CPython 3.14 (setup-python's
+# x64 build, 16 MiB stack, as on the CI runner) in a container, so Linux-only failures in the Python
 # binding show up before CI. Needs Docker; SKIP_LINUX_PYTHON=1 opts out.
 python-linux:
 	./scripts/python_linux.sh

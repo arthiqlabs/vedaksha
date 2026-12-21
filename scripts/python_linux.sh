@@ -6,9 +6,13 @@
 # Run the Python binding's CI job (the `python` job in .github/workflows/ci.yml)
 # on Linux CPython 3.14, inside a container: build the wasm blob, regenerate the
 # native parity fixture, install, ruff, pytest. It catches what differs between
-# macOS and Linux in the Python under test. The interpreter is the official
-# Docker build of CPython 3.14, not the build setup-python installs in CI, so
-# a failure that depends on that build's stack use can still pass here.
+# macOS and Linux in the Python under test.
+#
+# The container matches the CI runner where stack use decides the result: the
+# Python is setup-python's own x64 build, run as x86_64 (emulated on Apple
+# silicon) with a 16 MiB stack, as GitHub's ubuntu runners give. With all three,
+# CPython 3.14 parses 100000 levels of JSON nesting and then overflows
+# re-encoding them, as CI did; drop any one and that failure never shows.
 #
 # The working tree is copied into the container (read-only mount, so nothing is
 # written back to it); cargo's registry and target dir and pip's cache live in
@@ -33,13 +37,13 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 dockerfile="$root/scripts/python-linux.Dockerfile"
 tag="vedaksha-python-linux:$(shasum "$dockerfile" | cut -c1-12)"
 
-docker build --quiet --tag "$tag" --file "$dockerfile" "$root/scripts" >/dev/null
+docker build --quiet --platform linux/amd64 --tag "$tag" --file "$dockerfile" "$root/scripts" >/dev/null
 
-exec docker run --rm \
+exec docker run --rm --platform linux/amd64 --ulimit stack=16777216 \
     --volume "$root":/src:ro \
-    --volume vedaksha-python-linux-cargo:/cache/cargo \
-    --volume vedaksha-python-linux-target:/work/target \
-    --volume vedaksha-python-linux-pip:/cache/pip \
+    --volume vedaksha-python-linux-amd64-cargo:/cache/cargo \
+    --volume vedaksha-python-linux-amd64-target:/work/target \
+    --volume vedaksha-python-linux-amd64-pip:/cache/pip \
     --env CARGO_HOME=/cache/cargo \
     --env PIP_CACHE_DIR=/cache/pip \
     --env PYTHONDONTWRITEBYTECODE=1 \
@@ -47,6 +51,7 @@ exec docker run --rm \
         tar -C /src --exclude=./target --exclude=./.git -cf - . | tar -C /work -xf -
         cd /work/bindings/python
         python -VV
+        ulimit -s
         ./scripts/build-wasm.sh
         python tests/conformance/generate_fixture.py
         pip install -e ".[dev,rest]" httpx2
