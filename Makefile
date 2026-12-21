@@ -11,7 +11,7 @@
 CARGO ?= cargo
 PY    ?= python3
 
-.PHONY: gate fmt lint test guards portability wasm validate bench clean-check help
+.PHONY: gate fmt lint test guards portability wasm python-linux validate bench clean-check help
 
 help:
 	@echo "make gate        — everything CI gates. Run before every commit."
@@ -21,6 +21,7 @@ help:
 	@echo "make guards      — publish order, licence sync, SPDX headers"
 	@echo "make portability — no-default-features builds (the no_std surface)"
 	@echo "make wasm        — rebuild the Python binding's wasm blob"
+	@echo "make python-linux — the Python binding's CI job on Linux CPython 3.14, in Docker"
 	@echo "make validate    — release + ignored tests. Tens of minutes; pre-tag only."
 	@echo "make bench       — criterion suite under the shipped RUSTFLAGS for this arch"
 
@@ -44,6 +45,8 @@ gate:
 	$(PY) scripts/check_paper_pdf_fresh.py
 	@echo "── tests ──"
 	$(CARGO) test --workspace --locked -- --skip analytical_oracle_regression
+	@echo "── python binding on Linux CPython 3.14 (SKIP_LINUX_PYTHON=1 skips) ──"
+	./scripts/python_linux.sh
 	@echo ""
 	@echo "GATE GREEN — mirrors ci.yml. Full validation is a separate, weekly tier."
 
@@ -70,6 +73,13 @@ portability:
 
 wasm:
 	./bindings/python/scripts/build-wasm.sh
+
+# Part of `gate`. Runs ci.yml's `python` job on Linux CPython 3.14 in a
+# container, which a Mac cannot reproduce natively: recursion and stack limits
+# differ, and a deeply nested request once passed pytest on macOS and failed
+# the py3.14 job. Needs Docker; SKIP_LINUX_PYTHON=1 opts out.
+python-linux:
+	./scripts/python_linux.sh
 
 # Not part of `gate`: needs data/de440s.bsp, reaches the network, and takes
 # tens of minutes. This is the pre-tag tier: release.yml's own test job runs
