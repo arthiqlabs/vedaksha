@@ -5,9 +5,10 @@
 #
 # Run the Python binding's CI job (the `python` job in .github/workflows/ci.yml)
 # on Linux CPython 3.14, inside a container: build the wasm blob, regenerate the
-# native parity fixture, install, ruff, pytest. A change that passes pytest on a
-# Mac but fails on Linux CPython 3.14+ (recursion and stack limits differ) fails
-# here, before it reaches CI.
+# native parity fixture, install, ruff, pytest. It catches what differs between
+# macOS and Linux in the Python under test. The interpreter is the official
+# Docker build of CPython 3.14, not the build setup-python installs in CI, so
+# a failure that depends on that build's stack use can still pass here.
 #
 # The working tree is copied into the container (read-only mount, so nothing is
 # written back to it); cargo's registry and target dir and pip's cache live in

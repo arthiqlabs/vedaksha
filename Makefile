@@ -74,10 +74,9 @@ portability:
 wasm:
 	./bindings/python/scripts/build-wasm.sh
 
-# Part of `gate`. Runs ci.yml's `python` job on Linux CPython 3.14 in a
-# container, which a Mac cannot reproduce natively: recursion and stack limits
-# differ, and a deeply nested request once passed pytest on macOS and failed
-# the py3.14 job. Needs Docker; SKIP_LINUX_PYTHON=1 opts out.
+# Part of `gate`. Runs ci.yml's `python` job on Linux CPython 3.14 (the
+# official Docker build) in a container, so Linux-only failures in the Python
+# binding show up before CI. Needs Docker; SKIP_LINUX_PYTHON=1 opts out.
 python-linux:
 	./scripts/python_linux.sh
 
