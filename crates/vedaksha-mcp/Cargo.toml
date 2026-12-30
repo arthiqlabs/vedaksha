@@ -28,7 +28,7 @@ vedaksha-vedic = { version = "11.2.1", path = "../vedaksha-vedic" }
 vedaksha-graph = { version = "11.2.1", path = "../vedaksha-graph", features = ["emitters", "from-chart"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
-tiny_http = { version = "0.12", optional = true }
+tiny_http = { version = "0.12.2", optional = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }
