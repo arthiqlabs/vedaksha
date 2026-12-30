@@ -1,7 +1,7 @@
 // Copyright © 2026 ArthIQ Labs LLC. All rights reserved.
 // Vedaksha — Vision from Vedas
 // SPDX-License-Identifier: BUSL-1.1
-// Contact: info@arthiq.net | https://vedaksha.net
+// Contact: info@arthiq.com | https://vedaksha.net
 
 //! The wasm `compute_dasha` export: the arguments of the MCP `compute_dasha`
 //! tool, key for key, and its payload.

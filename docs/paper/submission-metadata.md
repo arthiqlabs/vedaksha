@@ -3,7 +3,7 @@
 - **Title:** Vedaksha: A Clean-Room, Sub-Arcsecond Ephemeris Engine for Computational Vedic Astrology
 - **Report:** Technical report describing Vedaksha v10.0.0
 - **Date:** 2026-10-24
-- **Author:** Amit Gupta; ArthIQ Labs LLC; info@arthiq.net; ORCID https://orcid.org/0009-0008-9450-8134
+- **Author:** Amit Gupta; ArthIQ Labs LLC; info@arthiq.com; ORCID https://orcid.org/0009-0008-9450-8134
 - **Status:** Not peer reviewed. Not submitted anywhere.
 
 This file records the current technical report, not an active preprint submission.

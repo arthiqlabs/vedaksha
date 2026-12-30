@@ -1,7 +1,7 @@
 // Copyright © 2026 ArthIQ Labs LLC. All rights reserved.
 // Vedaksha — Vision from Vedas
 // SPDX-License-Identifier: BUSL-1.1
-// Contact: info@arthiq.net | https://vedaksha.net
+// Contact: info@arthiq.com | https://vedaksha.net
 
 //! `emit_graph` — convert a `ChartGraph` JSON to a target output format.
 

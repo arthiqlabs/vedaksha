@@ -528,4 +528,4 @@ The Delta T rows are order-of-magnitude estimates, not measurements. Since v10.0
 
 *© 2026 ArthIQ Labs LLC*
 *Vedaksha — Vision from Vedas*
-*Contact: info@arthiq.net | https://vedaksha.net*
+*Contact: info@arthiq.com | https://vedaksha.net*

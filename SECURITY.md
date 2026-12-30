@@ -3,7 +3,7 @@
 ## Reporting a Vulnerability
 
 If you discover a security vulnerability in Vedaksha, please report it
-responsibly by emailing: **info@arthiq.net**
+responsibly by emailing: **info@arthiq.com**
 
 **Do NOT file a public GitHub issue for security vulnerabilities.**
 
@@ -81,4 +81,4 @@ git verify-commit HEAD
 ---
 
 ArthIQ Labs LLC
-info@arthiq.net | https://vedaksha.net
+info@arthiq.com | https://vedaksha.net

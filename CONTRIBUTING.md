@@ -82,7 +82,7 @@ Every source file must include:
 // Copyright (c) 2026 ArthIQ Labs LLC. All rights reserved.
 // Vedaksha -- Vision from Vedas
 // SPDX-License-Identifier: BUSL-1.1
-// Contact: info@arthiq.net | https://vedaksha.net
+// Contact: info@arthiq.com | https://vedaksha.net
 ```
 
 ## How to Contribute
@@ -111,7 +111,7 @@ Every source file must include:
 
 ## Questions?
 
-Contact: info@arthiq.net
+Contact: info@arthiq.com
 
 ---
 

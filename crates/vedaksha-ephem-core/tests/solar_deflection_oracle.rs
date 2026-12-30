@@ -1,7 +1,7 @@
 // Copyright © 2026 ArthIQ Labs LLC. All rights reserved.
 // Vedaksha — Vision from Vedas
 // SPDX-License-Identifier: BUSL-1.1
-// Contact: info@arthiq.net | https://vedaksha.net
+// Contact: info@arthiq.com | https://vedaksha.net
 
 //! The Sun's light deflection, held to JPL Horizons where it matters most:
 //! planets seen close to the Sun.

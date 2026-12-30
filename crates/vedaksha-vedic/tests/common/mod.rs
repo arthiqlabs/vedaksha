@@ -1,7 +1,7 @@
 // Copyright © 2026 ArthIQ Labs LLC. All rights reserved.
 // Vedaksha — Vision from Vedas
 // SPDX-License-Identifier: BUSL-1.1
-// Contact: info@arthiq.net | https://vedaksha.net
+// Contact: info@arthiq.com | https://vedaksha.net
 
 //! Positions for the khagola integration tests, taken from the engine the way a
 //! consumer takes them: apparent positions of date (UT1 in), true obliquity for

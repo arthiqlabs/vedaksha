@@ -231,7 +231,7 @@ def render(
         "// Copyright © 2026 ArthIQ Labs LLC. All rights reserved.\n"
         "// Vedaksha — Vision from Vedas\n"
         "// SPDX-License-Identifier: BUSL-1.1\n"
-        "// Contact: info@arthiq.net | https://vedaksha.net\n"
+        "// Contact: info@arthiq.com | https://vedaksha.net\n"
         "\n"
         "//! Delta T (TT - UT1) table, -720 to 2033.75. GENERATED, do not edit.\n"
         "//!\n"

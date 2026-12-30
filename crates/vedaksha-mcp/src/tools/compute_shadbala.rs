@@ -1,7 +1,7 @@
 // Copyright © 2026 ArthIQ Labs LLC. All rights reserved.
 // Vedaksha — Vision from Vedas
 // SPDX-License-Identifier: BUSL-1.1
-// Contact: info@arthiq.net | https://vedaksha.net
+// Contact: info@arthiq.com | https://vedaksha.net
 
 //! `compute_shadbala` — the complete six-fold strength of the seven grahas for
 //! a moment and a place, BPHS chapter 27, with Ishta and Kashta Phala from

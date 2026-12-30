@@ -1,7 +1,7 @@
 // Copyright © 2026 ArthIQ Labs LLC. All rights reserved.
 // Vedaksha — Vision from Vedas
 // SPDX-License-Identifier: BUSL-1.1
-// Contact: info@arthiq.net | https://vedaksha.net
+// Contact: info@arthiq.com | https://vedaksha.net
 
 //! Survey: what `vedaksha_ephem_core::walk::BodyWalk` would save the long
 //! scans of this crate and of `vedaksha-astro`, and what it would do to their

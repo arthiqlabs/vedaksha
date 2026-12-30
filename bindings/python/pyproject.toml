@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.11"
 license = "BUSL-1.1"
 license-files = ["LICENSE"]
-authors = [{ name = "ArthIQ Labs LLC", email = "info@arthiq.net" }]
+authors = [{ name = "ArthIQ Labs LLC", email = "info@arthiq.com" }]
 keywords = [
     "astronomy", "ephemeris", "vedic", "jyotish", "astrology", "wasm",
     "kundali", "panchang", "panchanga", "nakshatra", "dasha", "horoscope",
