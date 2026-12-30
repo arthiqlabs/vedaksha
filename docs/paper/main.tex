@@ -8,8 +8,8 @@
 
 \title{Vedaksha: A Clean-Room, Sub-Arcsecond Ephemeris Engine \\ for Computational Vedic Astrology}
 \author{Amit Gupta \\ ArthIQ Labs LLC \\ \texttt{info@arthiq.com} \\ ORCID: \href{https://orcid.org/0009-0008-9450-8134}{0009-0008-9450-8134}}
-\date{2026-10-24 \\[0.4em]
-\normalsize Technical report describing Vedaksha v10.0.0. Not peer reviewed. \\
+\date{2026-12-30 \\[0.4em]
+\normalsize Technical report describing Vedaksha v11.2.2. Not peer reviewed. \\
 \normalsize Measurements and explicit gaps are version-specific.}
 
 \begin{document}
@@ -18,7 +18,7 @@
 \begin{abstract}
 Vedaksha is a clean-room ephemeris and Vedic astrology (jyotish) computation engine written
 in Rust. It computes planetary positions from the analytical VSOP87A and ELP/MPP02 series
-and from the JPL DE440s numerical kernel. Re-measured on 2026-10-24 against NASA/JPL
+and from the JPL DE440s numerical kernel. Re-measured on 2026-12-30 against NASA/JPL
 Horizons DE441, the numerical path has a mean apparent geocentric ecliptic-longitude
 residual of 0.096 arcseconds and a maximum of 0.272 arcseconds over
 15,350 comparisons spanning 1900--2025. The analytical path has a mean of 0.160 arcseconds
@@ -27,8 +27,8 @@ The sub-arcsecond description refers to mean longitude agreement, not a bound on
 analytical result or on other coordinates. From 1962-01-20, the oracle converts Horizons'
 UTC time tags to Terrestrial Time using the historical TAI minus UTC record, removing
 both $\Delta T$ and UT1 minus UTC from that part of the comparison.
-Version 10 corrects the nutation coefficients and the VSOP87A frame rotation, includes
-solar gravitational light deflection, and updates $\Delta T$ from measured and predicted
+Version 10 corrected the nutation coefficients and the VSOP87A frame rotation, added
+solar gravitational light deflection, and updated $\Delta T$ from measured and predicted
 records. The engine exposes derived jyotish computations through native Rust, Python,
 WebAssembly, and Model Context Protocol interfaces. Primary sources and derivation records
 are documented in a public provenance ledger. An external parity harness measures the
@@ -79,8 +79,9 @@ VSOP87A vectors are transformed from the dynamical ecliptic and equinox of J2000
 J2000 by the matrix published with the series in Bretagnon and Francou's
 \texttt{vsop87.doc}, ``REFERENCE SYSTEM'' \citep{bretagnon1988vsop87}.
 The implementation's \texttt{VSOP87A\_TO\_EQUATORIAL} applies this matrix to both position
-and velocity. Its elements were checked against the authors' distribution for this revision.
-This replaces the former rotation by the IAU 1976 obliquity alone, which omitted the
+and velocity. Its elements were checked against the authors' distribution for the v10.0.0 revision of
+this report, and the matrix has not changed since.
+This replaced the former rotation by the IAU 1976 obliquity alone, which omitted the
 published equinox rotation. The matrix targets FK5; the implementation applies no additional
 FK5-to-ICRS transformation. The Moon still uses the IAU 1976 J2000 obliquity,
 84381.448 arcseconds. Its frame relation was not independently re-derived for this report,
@@ -120,9 +121,9 @@ $R_x(-\epsilon_A)R_z(-\bar\psi)R_x(\bar\phi)R_z(\bar\gamma)$.
 Nutation is then applied before rotation to the ecliptic of date.
 The nutation table contains the first 77 luni-solar rows of IAU 2000A, the truncated
 series used for IAU 2000B \citep{mccarthy2003nutation}.
-A row-by-row comparison with the IAU 2000A coefficients represented in ERFA confirms all
-77 current rows. Relative to the preceding implementation, 30 rows required correction;
-17 had the main longitude coefficient's sign reversed. Thus the previous report's
+A row-by-row comparison with the IAU 2000A coefficients represented in ERFA confirmed all
+77 rows at v10.0.0, and the table has not changed since. Relative to the v9 implementation, 30 rows required correction;
+17 had the main longitude coefficient's sign reversed. Thus an earlier report's
 unqualified description of the old table as the published series was incorrect.
 The implementation omits the full planetary terms, the fixed planetary-bias offsets of
 2000B, and free core nutation. It should therefore be read as the corrected truncated
@@ -133,7 +134,7 @@ luni-solar implementation, not as a claim to implement every part of the full IA
 The ordinary position API accepts UT1 and converts it to TT using
 $\Delta T=\mathrm{TT}-\mathrm{UT1}$. The TT-addressed
 \texttt{ecliptic\_position\_tt} entry point bypasses that conversion.
-At v10.0.0, \texttt{delta\_t.rs} uses the following sources.
+At v11.2.2, \texttt{delta\_t.rs} uses the following sources.
 
 \begin{table}[!htbp]
 \centering
@@ -150,7 +151,7 @@ $-720$ to 1962.0 & Stephenson, Morrison and Hohenkerk cubic spline, Table S15. \
 After 2033.75 & Espenak and Meeus expressions shifted to join the last USNO prediction. \\
 \bottomrule
 \end{tabular}
-\caption{The v10.0.0 $\Delta T$ source selection, using astronomical years.
+\caption{The v11.2.2 $\Delta T$ source selection, using astronomical years.
 The measured-to-predicted handover is not the 2026-01-01 reporting cut used below.}
 \end{table}
 
@@ -187,9 +188,9 @@ not exclude a shared transcription error. The measured fixture result is reporte
 \subsection{Provenance and verification boundary}
 
 The committed source ledger and dated derivation records identify the inputs consulted.
-For this revision, the nutation rows and VSOP87A matrix were checked against their
-reference distributions, and the DE440s and committed Horizons fixture hashes were
-verified. The lunar and planetary coefficient distributions were not regenerated,
+For this revision, the DE440s and committed Horizons fixture hashes were verified. The
+nutation rows and VSOP87A matrix were checked against their reference distributions for
+the v10.0.0 revision; their source is unchanged and that check was not repeated. The lunar and planetary coefficient distributions were not regenerated,
 the historical clean-room procedures were not repeated, and the Horizons fixture was
 not fetched afresh. The longitude results below are new evaluations against the
 existing pinned fixture.
@@ -229,10 +230,14 @@ difference; they are not isolated measurements of theory truncation.
 
 \subsection{Re-measured longitude residuals}
 
-Both release-mode oracle tests were run on 2026-10-24 with fixtures required,
+Both release-mode oracle tests were run on 2026-12-30 with fixtures required,
 so a missing kernel or reference file could not silently skip validation.
 The commands and logs are indexed in \texttt{docs/paper/README.md}.
-The ephemeris source, manifest, and lockfile used by these tests match tag v10.0.0.
+The ephemeris source, manifest, and lockfile used by these tests match tag v11.2.2.
+Every residual the two tests print is identical to the v10.0.0 run of 2026-10-24.
+Releases between the two versions moved the osculating true node by at most 0.00125
+arcseconds and corrected derived outputs, including dasha sub-periods, aspect motion
+flags, and house cusps on two interfaces. This oracle measures none of those.
 
 \begin{table}[!htbp]
 \centering
@@ -246,7 +251,7 @@ Interval & $n$ & Mean (arcsec) & Max (arcsec) \\
 Whole fixture & 24,350 & 0.088 & 0.272 (Moon, 1962-01-06) \\
 \bottomrule
 \end{tabular}
-\caption{SPK longitude residuals against Horizons, re-measured 2026-10-24. No rows were skipped. The future-interval mean is aggregated from the same run's printed per-row residuals; the other means are printed by the test.}
+\caption{SPK longitude residuals against Horizons, re-measured 2026-12-30. No rows were skipped. The future-interval mean is aggregated from the same run's printed per-row residuals; the other means are printed by the test.}
 \label{tab:oracle}
 \end{table}
 
@@ -326,7 +331,7 @@ The external harness at \url{https://github.com/arthiqlabs/vedaksha-parity}
 compares published engine output against local JPL DE440 and IMCCE INPOP21a kernels.
 It is maintained by the same authors as Vedaksha. It is a separate test implementation,
 not an independent validation team.
-On 2026-10-24 it ran the published \texttt{vedaksha==10.0.0} Python package, which hosts
+On 2026-12-30 it ran the published \texttt{vedaksha==11.2.2} Python package, which hosts
 the engine over WebAssembly with no SPK file loaded, at the 2,000 instants of its bundled
 birth-data sample (seed 42). It compared tropical apparent longitudes addressed in UT1 for
 seven bodies (Sun, Moon, Mercury, Venus, Mars, Jupiter, Saturn), reading both kernels
@@ -336,7 +341,8 @@ rather than compared. The counts differ because each adapter refuses instants ou
 own validity window: for DE440 the $\Delta T$ window of roughly 1800--2100, for INPOP21a its
 kernel coverage. The configuration and run artifacts are committed in the harness under
 \texttt{configs/crossval-2000.yaml} and \texttt{results/canonical/}, and the figures are
-recorded in \texttt{docs/accuracy/2026-10-24-parity-results.json}.
+recorded in \texttt{docs/accuracy/2026-12-30-parity-results.json}. They are the same as those measured
+with v10.0.0.
 
 \begin{table}[!htbp]
 \centering
@@ -349,7 +355,7 @@ JPL DE440 (local kernel) & NASA/JPL & 13,832 & 0.030 & 0.695 (Mars) \\
 IMCCE INPOP21a (local kernel) & IMCCE & 11,788 & 0.025 & 0.696 (Mars) \\
 \bottomrule
 \end{tabular}
-\caption{Analytical-path cross-validation of v10.0.0 against two national-agency
+\caption{Analytical-path cross-validation of v11.2.2 against two national-agency
 ephemerides, seven bodies at 2,000 sample instants. $n$ counts body--instant comparisons.}
 \label{tab:crossval}
 \end{table}
@@ -364,7 +370,7 @@ pure-Rust libm; it no longer uses the SIMD trigonometric kernel.
 The committed lunar-series digest pins are shared between aarch64 and x86-64.
 VSOP87A still uses the SIMD kernel, and the combined analytical-output digest
 remains architecture-specific. These are regression pins, not an accuracy measurement.
-Digest tests were not re-run for this report.
+The digest tests passed on aarch64 for this revision; the x86-64 pins were not re-run.
 
 \begin{table}[!htbp]
 \centering
@@ -378,7 +384,7 @@ x86-64 (macOS, Rosetta) & 13,815 & 0.160 & 1.473 (Neptune, 2025-09-02) \\
 \bottomrule
 \end{tabular}
 \caption{Analytical-path residuals over 1900--2025, re-measured at this checkout
-with Rust 1.99.1. The x86-64 binary used the default target configuration under
+with Rust 1.100.1. The x86-64 binary used the default target configuration under
 Rosetta, not a native x86-64 machine or an explicitly selected AVX2 build.
 Every printed per-body mean and maximum agrees at three decimal places.}
 \label{tab:arch}
@@ -398,7 +404,7 @@ against the same kernel. Table~\ref{tab:fullrange} groups the absolute longitude
 by distance from J2000.0. Sample counts fall in the outer bands as the kernel's coverage
 margin approaches, and the one instant beyond 600 years falls in no band. The sweep is
 \texttt{scripts/fullrange\_tt\_sweep.py} in the harness, and its output is committed there
-as \texttt{results/canonical/fullrange-tt-10.0.0-2026-10-24.json}.
+as \texttt{results/canonical/fullrange-tt-11.2.2-2026-12-30.json}.
 
 \begin{table}[!htbp]
 \centering
@@ -419,7 +425,7 @@ Uranus & 0.544/1.312 & 0.611/2.183 & 1.365/3.043 & 1.849/4.499 & 3.117/6.493 & 5
 Neptune & 0.982/2.202 & 1.910/3.538 & 3.377/4.388 & 4.805/6.368 & 5.768/6.280 & 7.725/8.196 \\
 \bottomrule
 \end{tabular}
-\caption{Analytical longitude residuals of v10.0.0 against DE440, grouped by distance from J2000.0 in years, both sides addressed in TT. Each cell is mean/max of the absolute residual in arcseconds; $n$ is the number of sampled instants in the band. With at most eight samples per cell, and a 25-year grid sampling any short-period term at an effectively arbitrary phase, each maximum is only the largest sampled residual, a lower bound on the worst case over its interval.}
+\caption{Analytical longitude residuals of v11.2.2 against DE440, grouped by distance from J2000.0 in years, both sides addressed in TT. Each cell is mean/max of the absolute residual in arcseconds; $n$ is the number of sampled instants in the band. With at most eight samples per cell, and a 25-year grid sampling any short-period term at an effectively arbitrary phase, each maximum is only the largest sampled residual, a lower bound on the worst case over its interval.}
 \label{tab:fullrange}
 \end{table}
 
@@ -457,9 +463,8 @@ The three tests in \texttt{oracle\_time\_scale.rs} also passed, checking histori
 TAI minus UTC values, the time-tag boundary, and the conversion against committed
 Horizons time-offset samples.
 
-The release's \texttt{metrics.json} records 1,603 per-push tests and 1,614 full-suite
-tests, measured at tag v10.0.0. These are tag measurements, not counts from this
-report's targeted runs. The full workspace suite was not re-run.
+The release's \texttt{metrics.json} records 1,807 per-push tests and 1,819 full-suite
+tests, measured on the release code of v11.2.2, not counts from this report's targeted runs.
 
 \section{Software Architecture and Availability}
 
@@ -485,11 +490,10 @@ MCP container & \texttt{ghcr.io/arthiqlabs/vedaksha-mcp-server} \\
 Source & \url{https://github.com/arthiqlabs/vedaksha} \\
 \bottomrule
 \end{tabular}
-\caption{Distribution interfaces described by the v10.0.0 checkout, except the
-container image, renamed at v11.0.0 (earlier images were published as
-\texttt{ghcr.io/arthiqlabs/vedaksha-mcp}).
-Live registry versions, package installation, and container execution were not verified
-for this report.}
+\caption{Distribution interfaces described by the v11.2.2 checkout. Container
+images before v11.0.0 were published as \texttt{ghcr.io/arthiqlabs/vedaksha-mcp}.
+Each registry was confirmed to serve v11.2.2 on 2026-12-30. Package installation and
+container execution were not verified for this report.}
 \end{table}
 
 Vedaksha is source-available under the Business Source License 1.1 (BUSL-1.1).
@@ -503,7 +507,7 @@ No archival software DOI is claimed.
 
 \section{Conclusion}
 
-The v10.0.0 numerical path agrees with the pinned Horizons longitude reference to
+The v11.2.2 numerical path agrees with the pinned Horizons longitude reference to
 0.096 arcseconds mean and 0.272 arcseconds maximum over 1900--2025;
 the analytical path measures 0.160 arcseconds mean and 1.473 arcseconds maximum.
 From 1962-01-20 the comparison uses the same TT instants on both sides, so

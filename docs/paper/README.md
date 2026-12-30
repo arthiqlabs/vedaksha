@@ -1,19 +1,20 @@
 # Vedaksha technical report
 
-Technical report describing **Vedaksha v10.0.0**, measured **2026-10-24**.
+Technical report describing **Vedaksha v11.2.2**, measured **2026-12-30**.
 Not peer reviewed and not submitted anywhere. Published as a technical report by
 ArthIQ Labs, an AI platforms company. It is not a preprint: there is no current
 commitment to submit it for publication. BUSL-1.1 describes source-available software.
 
-`main.tex` is self-contained apart from `references.bib`. The author block is unchanged.
+`main.tex` is self-contained apart from `references.bib`. The author block changed only in its contact address.
 The PDF and its source hash are refreshed together.
 
 ## Reproduce the measurements
 
 Run from the repository root. Check `uptime` before each measurement and wait if
-load is above approximately 20. The measurements used Rust 1.99.1 on macOS.
-The ephemeris source, `Cargo.toml`, and `Cargo.lock` match tag `v10.0.0` at checkout
-`21e9a23`; intervening changes do not alter the measured engine.
+load is above approximately 20. The measurements used Rust 1.100.1 on macOS.
+The ephemeris source, `Cargo.toml`, and `Cargo.lock` match tag `v11.2.2`
+(`6ddbf57`); the measured checkout, `8da17b8`, differs from it only in the release workflow.
+Every residual printed by A, B and C is identical to the v10.0.0 run of 2026-10-24.
 
 The default `target` path here points outside the worktree. These runs instead used
 `docs/paper/build/cargo`, keeping build products inside this worktree.
@@ -89,9 +90,9 @@ per-body fields and the future maximum agreed with `metrics.json`.
 
 The cross-validation table (`tab:crossval`) and the full-range table (`tab:fullrange`)
 come from the parity harness at https://github.com/arthiqlabs/vedaksha-parity, run on
-2026-10-24 against the published `vedaksha==10.0.0` Python package. This repository
+2026-12-30 against the published `vedaksha==11.2.2` Python package. This repository
 cannot run that harness, because it does not ship the DE440 or INPOP21a kernels. The
-figures are recorded in `docs/accuracy/2026-10-24-parity-results.json`. The harness
+figures are recorded in `docs/accuracy/2026-12-30-parity-results.json`. The harness
 commits its configuration (`configs/crossval-2000.yaml`), the sweep script
 (`scripts/fullrange_tt_sweep.py`) and the run artifacts (`results/canonical/`):
 
@@ -103,11 +104,17 @@ python -I scripts/fullrange_tt_sweep.py vendor/kernels/de440.bsp 2292184.5 9131.
 The harness is maintained by the same authors as Vedaksha. What is independent is the
 reference ephemerides, not the party running the measurement.
 
+The SPK figure against full DE440 comes from a scratch program that is not committed. It
+calls `ecliptic_position_tt` with `SpkReader` on `de440.bsp` at the 387 body and instant
+pairs of the harness's full-range artifact and compares with that file's reference
+longitudes: 0.0030 arcseconds at most. The same program reproduced the artifact's
+analytical residuals exactly, as a control.
+
 ## Not measured for this report
 
 Latitude, distance, speed, lunar nodes, house cusps, derived jyotish events, raw SPK
-state vectors, performance, native x86-64 hardware, explicitly selected AVX2, bit
-digests, and live registry installations. The full-range table is a 25-year grid with
+state vectors, performance, native x86-64 hardware, explicitly selected AVX2,
+x86-64 bit digests, and package installation. The full-range table is a 25-year grid with
 at most eight samples per cell, so each maximum is a lower bound on the worst case.
 Coefficient generators and clean-room derivations were not re-run. Full-suite counts
 are attributed to the tag.
