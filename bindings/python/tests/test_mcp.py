@@ -2,7 +2,9 @@
 """MCP transport tests: stdio dispatch, HTTP auth."""
 from __future__ import annotations
 
+import io
 import json
+import sys
 import threading
 import urllib.error
 import urllib.request
@@ -10,7 +12,7 @@ import urllib.request
 import pytest
 
 from vedaksha import Vedaksha
-from vedaksha.mcp.server import McpServer, _build_http_server, serve_http
+from vedaksha.mcp.server import McpServer, _build_http_server, serve_http, serve_stdio
 
 
 @pytest.fixture(scope="module")
@@ -45,6 +47,35 @@ def test_hostile_json_is_a_parse_error_not_an_exception(server: McpServer) -> No
         status, body = server.handle_http(raw)
         assert status == 400
         assert json.loads(body)["error"]["code"] == -32700
+
+
+def test_header_rejection_too_deep_to_encode_is_a_parse_error(server: McpServer) -> None:
+    # A header rejection echoes the request's id and tool name, so nesting the
+    # parser accepted can overflow while the rejection is built. Nested lists
+    # built here skip the parser, so every platform reaches that code.
+    deep: list[object] = []
+    for _ in range(200_000):
+        deep = [deep]
+    request = {"jsonrpc": "2.0", "id": deep, "method": "tools/list"}
+    with pytest.MonkeyPatch.context() as patch:
+        real = json.loads
+        patch.setattr("vedaksha.mcp.server.json.loads", lambda _raw: request)
+        status, body = server.handle_http("{}", protocol_version="2026-07-28")
+        patch.setattr("vedaksha.mcp.server.json.loads", real)
+    assert status == 400 and body is not None
+    assert json.loads(body)["error"]["code"] == -32700
+
+
+def test_an_invalid_byte_does_not_end_the_stdio_loop(
+    server: McpServer, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    lines = b'{"a":"\xff"}\n{"jsonrpc": "2.0", "id": 5, "method": "tools/list"}\n'
+    stdin = io.TextIOWrapper(io.BytesIO(lines), encoding="utf-8", errors="strict")
+    monkeypatch.setattr(sys, "stdin", stdin)
+    serve_stdio(server)
+    first, second = (json.loads(line) for line in capsys.readouterr().out.splitlines())
+    assert first["error"]["code"] == -32700
+    assert second["id"] == 5 and "result" in second
 
 
 def test_nesting_too_deep_to_re_encode_is_a_parse_error(

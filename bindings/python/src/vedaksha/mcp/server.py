@@ -408,14 +408,19 @@ class McpServer:
             return 400, json.dumps(_PARSE_ERROR)
         if _is_notification(request):
             return 202, None
-        if isinstance(request, dict) and "id" in request and isinstance(request.get("method"), str):
-            rejection = _header_rejection(request, protocol_version, mcp_method, mcp_name)
-            if rejection is not None:
-                return 400, rejection
         try:
+            if (
+                isinstance(request, dict)
+                and "id" in request
+                and isinstance(request.get("method"), str)
+            ):
+                rejection = _header_rejection(request, protocol_version, mcp_method, mcp_name)
+                if rejection is not None:
+                    return 400, rejection
             response = self.handle(request)
         except RecursionError:
-            # See handle_raw: too deep to re-encode for the engine.
+            # See handle_raw: too deep to re-encode, for the engine or in a
+            # header rejection, which echoes the request's id and tool name.
             return 400, json.dumps(_PARSE_ERROR)
         return _status_for(request, response), json.dumps(response)
 
@@ -423,11 +428,16 @@ class McpServer:
 def serve_stdio(server: McpServer | None = None) -> None:
     """Serve MCP over stdin/stdout, one JSON message per line."""
     server = server or McpServer()
-    for line in sys.stdin:
-        line = line.strip()
-        if not line:
+    # Bytes, not text: MCP messages are UTF-8 whatever the locale says, and a
+    # text stdin raises on an invalid byte, which would end the loop.
+    for raw in sys.stdin.buffer:
+        raw = raw.strip()
+        if not raw:
             continue
-        response = server.handle_raw(line)
+        try:
+            response = server.handle_raw(raw.decode("utf-8"))
+        except UnicodeDecodeError:
+            response = json.dumps(_PARSE_ERROR)
         if response is None:  # a notification gets no reply
             continue
         sys.stdout.write(response + "\n")

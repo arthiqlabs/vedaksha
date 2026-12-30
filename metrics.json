@@ -3,8 +3,8 @@
   "engineVersion": "11.2.2",
   "released": "2026-12-30",
   "tests": {
-    "perPush": 1806,
-    "full": 1818,
+    "perPush": 1807,
+    "full": 1819,
     "perPushCommand": "cargo test --workspace --locked -- --skip analytical_oracle_regression",
     "fullCommand": "cargo test --workspace --release --locked -- --include-ignored"
   },

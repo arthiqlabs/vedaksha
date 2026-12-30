@@ -1,7 +1,7 @@
 # v11.2.2
 
-Patch release. No computed value changes. The Python MCP server no longer
-stops on hostile JSON, the Rust MCP server moves off a `tiny_http` with two
+Patch release. No computed value changes. The MCP servers no longer
+stop on hostile input, the Rust MCP server moves off a `tiny_http` with two
 security advisories, release files carry signed provenance, and the contact
 address is now info@arthiq.com.
 
@@ -17,6 +17,11 @@ address is now info@arthiq.com.
 - **The Docker image moves `:latest` only for the newest release**, so a
   patch on an older major cannot move it backwards.
 - **A tag whose version fields disagree with it gets no GitHub release.**
+
+## MCP servers
+
+- **A line that is not valid UTF-8 is a parse error** on the stdio transport of
+  the Rust and Python servers. It used to end the server.
 
 ## Python MCP server
 

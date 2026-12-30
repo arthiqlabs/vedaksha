@@ -120,17 +120,29 @@ fn serve_http_or_exit(_args: &[String]) {
 
 fn run_stdio() {
     let server = vedaksha_mcp::server::McpServer::new();
-    let stdin = io::stdin();
-    let stdout = io::stdout();
-    let mut stdout = stdout.lock();
+    serve_lines(&server, io::stdin().lock(), io::stdout().lock());
+}
 
-    for line in stdin.lock().lines() {
-        let line = match line {
-            Ok(l) => l,
-            Err(_) => break,
-        };
+/// Answer one JSON-RPC message per line until the input ends.
+///
+/// Lines are read as bytes: `BufRead::lines` reports invalid UTF-8 as a read
+/// error, and ending the loop on it let one bad byte stop the server.
+fn serve_lines(
+    server: &vedaksha_mcp::server::McpServer,
+    mut input: impl BufRead,
+    mut output: impl Write,
+) {
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match input.read_until(b'\n', &mut line) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
 
-        let trimmed = line.trim();
+        // The replacement character is not JSON, so a line that is not UTF-8
+        // gets the same parse error as any other malformed message.
+        let trimmed = std::str::from_utf8(&line).unwrap_or("\u{FFFD}").trim();
         if trimmed.is_empty() {
             continue;
         }
@@ -139,8 +151,8 @@ fn run_stdio() {
         let Some(response) = server.handle_message(trimmed) else {
             continue;
         };
-        let _ = writeln!(stdout, "{response}");
-        let _ = stdout.flush();
+        let _ = writeln!(output, "{response}");
+        let _ = output.flush();
     }
 }
 
@@ -939,5 +951,30 @@ mod transport_tests {
     #[test]
     fn unrelated_arguments_do_not_select_a_transport() {
         assert_eq!(transport_from(&args(&["--workers", "8"])), Transport::Stdio);
+    }
+}
+
+#[cfg(test)]
+mod stdio_tests {
+    use super::serve_lines;
+
+    #[test]
+    fn an_invalid_byte_is_a_parse_error_and_does_not_end_the_loop() {
+        let input = b"{\"a\":\"\xff\"}\n\n{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/list\"}";
+        let mut output = Vec::new();
+        serve_lines(
+            &vedaksha_mcp::server::McpServer::new(),
+            &input[..],
+            &mut output,
+        );
+        let replies: Vec<serde_json::Value> = output
+            .split(|&b| b == b'\n')
+            .filter(|l| !l.is_empty())
+            .map(|l| serde_json::from_slice(l).unwrap())
+            .collect();
+        assert_eq!(replies.len(), 2);
+        assert_eq!(replies[0]["error"]["code"], -32700);
+        assert_eq!(replies[1]["id"], 5);
+        assert!(replies[1]["result"]["tools"].is_array());
     }
 }
