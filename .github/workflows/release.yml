@@ -175,19 +175,17 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
-      # A trusted-publishing token covers only the crates whose trusted
-      # publisher is configured, and lasts 30 minutes. So each crate tries it
-      # first and, on any failure but "already published", retries once with
-      # the stored token. A half-configured set, an expired token or a failed
-      # exchange (empty output) all fall back per crate, never mid-release.
+      # There is no stored token to fall back to since v11.2.2, the first
+      # release published this way. The token covers only the crates whose
+      # trusted publisher is configured (a new crate needs one before its
+      # release) and lasts 30 minutes. If it is refused or expires midway,
+      # rerun the job: it gets a new token and skips what is published.
       - name: Authenticate to crates.io (trusted publishing)
         id: auth
-        continue-on-error: true
         uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
       - name: Publish crates
         env:
-          TRUSTED_TOKEN: ${{ steps.auth.outputs.token }}
-          STORED_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
         run: |
           set -eo pipefail
           tag="${GITHUB_REF_NAME#v}"
@@ -212,24 +210,11 @@ jobs:
           for crate in vedaksha-math vedaksha-ephem-core vedaksha-astro vedaksha-graph vedaksha-vedic vedaksha-mcp vedaksha; do
             echo "::group::Publishing $crate"
             log=$(mktemp)
-            # One attempt with a given token; "already" text stays in $log.
-            publish_with() {
-              CARGO_REGISTRY_TOKEN="$1" cargo publish -p "$crate" --allow-dirty 2>&1 | tee "$log"
-            }
-            already='already.{0,15}(exists|uploaded|published)|crate version.*is already'
-            ok=0
-            if [ -n "$TRUSTED_TOKEN" ]; then
-              if publish_with "$TRUSTED_TOKEN"; then
-                ok=1
-              elif ! grep -qEi "$already" "$log"; then
-                echo "::warning::$crate: trusted publishing refused, retrying with the stored token"
-              fi
-            fi
-            if [ "$ok" = 1 ] || { ! grep -qEi "$already" "$log" 2>/dev/null && publish_with "$STORED_TOKEN"; }; then
+            if cargo publish -p "$crate" --allow-dirty 2>&1 | tee "$log"; then
               echo "::endgroup::"
               echo "published $crate"
             else
-              if grep -qEi "$already" "$log"; then
+              if grep -qEi 'already.{0,15}(exists|uploaded|published)|crate version.*is already' "$log"; then
                 echo "::endgroup::"
                 echo "skip $crate (already on crates.io)"
               else
@@ -324,22 +309,10 @@ jobs:
       # version-check already guarantees the version was bumped; it only
       # no-ops on a re-run of this same tag.
       - name: Publish to PyPI (trusted publishing)
-        id: pypi_trusted
-        continue-on-error: true
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           packages-dir: bindings/python/dist/
           skip-existing: true
-      # Fallback while the PyPI trusted publisher is not configured: the
-      # stored token. Remove this step and the secret once trusted publishing
-      # has published a release.
-      - name: Publish to PyPI (token fallback)
-        if: steps.pypi_trusted.outcome == 'failure'
-        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
-        with:
-          packages-dir: bindings/python/dist/
-          skip-existing: true
-          password: ${{ secrets.PYPI_API_TOKEN }}
 
   docker:
     name: Push Docker image (multi-arch)
