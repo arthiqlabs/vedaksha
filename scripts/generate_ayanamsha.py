@@ -454,7 +454,7 @@ def zero_year(deriv, system, lo=1700000.0, hi=J2000):
 
 # ── Optional: re-query the catalogue ──────────────────────────────────────────
 
-VIZIER = "https://vizier.cds.unistra.fr/viz-bin/asu-tsv"
+VIZIER = "https://vizier.cfa.harvard.edu/viz-bin/asu-tsv"
 
 
 def check_catalogue(inputs):
