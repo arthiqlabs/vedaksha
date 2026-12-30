@@ -1,7 +1,9 @@
-# Unreleased
+# v11.2.2
 
-The version number and the release date are set by the release step, which
-renames this file to `CHANGELOG-vX.Y.Z.md`.
+Patch release. No computed value changes. The Python MCP server no longer
+stops on hostile JSON, the Rust MCP server moves off a `tiny_http` with two
+security advisories, release files carry signed provenance, and the contact
+address is now info@arthiq.com.
 
 ## Release
 
@@ -9,9 +11,9 @@ renames this file to `CHANGELOG-vX.Y.Z.md`.
   WebAssembly file attached to a GitHub release has a SLSA provenance
   attestation. Check one with
   `gh attestation verify <file> -R arthiqlabs/vedaksha`.
-- **crates.io and PyPI publish through trusted publishing**, a short-lived
-  token issued to the release workflow itself, so no long-lived registry token
-  is needed. PyPI also receives signed attestations for the wheel and sdist.
+- **The release workflow supports trusted publishing on crates.io and PyPI**, a
+  short-lived token issued to the workflow itself. It falls back to the stored
+  token when a registry refuses the exchange.
 - **The Docker image moves `:latest` only for the newest release**, so a
   patch on an older major cannot move it backwards.
 - **A tag whose version fields disagree with it gets no GitHub release.**
@@ -32,3 +34,17 @@ renames this file to `CHANGELOG-vX.Y.Z.md`.
 - `codemeta.json` states Python 3.11 or later, as the package requires.
 - `DataClassification` is documented as carried by the Chart node, which is
   what the graph does.
+
+## Dependencies
+
+- **`tiny_http` 0.12.2** for the HTTP transport of the Rust MCP server.
+  Earlier versions are affected by RUSTSEC-2026-0729 (CR and LF accepted in
+  header values) and RUSTSEC-2026-0730 (request smuggling through an ignored
+  `Transfer-Encoding` value). The server binaries and the Docker image ship
+  with it, and the `http` feature now requires it.
+
+## Contact address
+
+- **The contact address is info@arthiq.com** in the licence files, the source
+  headers, the package metadata, the project documents and the technical
+  report. It replaces info@arthiq.net. Licence terms are unchanged.

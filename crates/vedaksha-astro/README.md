@@ -8,7 +8,7 @@ Part of [Vedaksha](https://github.com/arthiqlabs/vedaksha), a clean-room Rust ep
 
 ## Links
 
-[Repository and full README](https://github.com/arthiqlabs/vedaksha) · [Website](https://vedaksha.net) · [Accuracy evidence](https://vedaksha.net/accuracy) · [Changelog for v11.2.1](https://github.com/arthiqlabs/vedaksha/blob/main/CHANGELOG-v11.2.1.md)
+[Repository and full README](https://github.com/arthiqlabs/vedaksha) · [Website](https://vedaksha.net) · [Accuracy evidence](https://vedaksha.net/accuracy) · [Changelog for v11.2.2](https://github.com/arthiqlabs/vedaksha/blob/main/CHANGELOG-v11.2.2.md)
 
 ## Licence
 
